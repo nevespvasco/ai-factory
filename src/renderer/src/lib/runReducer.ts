@@ -71,11 +71,15 @@ export function reduceRunEvent(live: LiveRun | undefined, event: RunEvent): Live
 
     case 'approval.resolved': {
       const nextGates = withoutGate(gates, event.path)
-      const stepRuns = run.stepRuns.map((s) =>
-        s.path === event.path && s.status === 'awaiting-approval'
-          ? { ...s, status: 'running' as const }
-          : s
-      )
+      // "Reject & retry" re-runs the step: the rejected output is discarded and the retry counter goes up.
+      // A later `step.started` from the engine carries the authoritative values and replaces these.
+      const retried = event.action === 'reject' && event.retry === true
+      const stepRuns = run.stepRuns.map((s) => {
+        if (s.path !== event.path || s.status !== 'awaiting-approval') return s
+        return retried
+          ? { ...s, status: 'running' as const, output: '', error: undefined, gate: undefined, retries: (s.retries ?? 0) + 1 }
+          : { ...s, status: 'running' as const }
+      })
       const status: RunStatus = Object.keys(nextGates).length === 0 ? 'running' : 'awaiting-approval'
       return { run: { ...run, status, stepRuns }, gates: nextGates }
     }
@@ -94,6 +98,7 @@ export function reduceRunEvent(live: LiveRun | undefined, event: RunEvent): Live
 
     case 'memory.saved':
     case 'artifact.applied':
+    case 'git.committed':
       return live
   }
 }
@@ -128,14 +133,19 @@ export function isActiveStatus(status: RunStatus): boolean {
   return status === 'running' || status === 'awaiting-approval'
 }
 
-/** Prefers the engine's total, falling back to the sum of finished steps while a run is in flight. */
+/**
+ * Prefers the engine's total, falling back to the sum of finished steps while a run is in flight.
+ * `costUsd` stays undefined unless at least one step was priced.
+ */
 export function totalUsage(run: Run): Usage {
   if (run.usage.inputTokens + run.usage.outputTokens > 0) return run.usage
-  return run.stepRuns.reduce<Usage>(
-    (sum, s) => ({
-      inputTokens: sum.inputTokens + (s.usage?.inputTokens ?? 0),
-      outputTokens: sum.outputTokens + (s.usage?.outputTokens ?? 0)
+  const sum = run.stepRuns.reduce<Usage>(
+    (acc, s) => ({
+      inputTokens: acc.inputTokens + (s.usage?.inputTokens ?? 0),
+      outputTokens: acc.outputTokens + (s.usage?.outputTokens ?? 0),
+      ...(s.usage?.costUsd !== undefined ? { costUsd: (acc.costUsd ?? 0) + s.usage.costUsd } : acc.costUsd !== undefined ? { costUsd: acc.costUsd } : {})
     }),
     { inputTokens: 0, outputTokens: 0 }
   )
+  return sum
 }

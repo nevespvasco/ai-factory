@@ -1,0 +1,62 @@
+import { describe, expect, it } from 'vitest'
+import type { RunEvent, StepRun } from '@shared/domain'
+import { describeEvent, eventTone } from '../src/renderer/src/features/history/auditDetails'
+import { parseHash, routePath, type Route } from '../src/renderer/src/lib/router'
+
+describe('router', () => {
+  const roundTrip = (route: Route): Route => parseHash(`#${routePath(route)}`)
+
+  it('round-trips every route shape, including the new ones', () => {
+    const routes: Route[] = [
+      { page: 'factories' },
+      { page: 'factory', id: 'f1', tab: 'schedule' },
+      { page: 'factory', id: 'f1', tab: 'run', runId: 'r1' },
+      { page: 'history' },
+      { page: 'history', runId: 'r1' },
+      { page: 'history', runId: 'r1', step: 'input' },
+      { page: 'history', runId: 'r1', step: 'loop#2/review' },
+      { page: 'history', runId: 'r1', step: 'group/child id' },
+      { page: 'settings' },
+      { page: 'settings', section: 'setup' },
+      { page: 'templates' },
+      { page: 'memory' }
+    ]
+    for (const route of routes) expect(roundTrip(route)).toEqual(route)
+  })
+
+  it('ignores unknown tabs and settings sections', () => {
+    expect(parseHash('#/factory/f1/nope')).toEqual({ page: 'factory', id: 'f1', tab: 'run' })
+    expect(parseHash('#/settings/nope')).toEqual({ page: 'settings' })
+    expect(parseHash('#/history/r1/')).toEqual({ page: 'history', runId: 'r1' })
+  })
+})
+
+describe('audit trail descriptions', () => {
+  const ev = (body: object): RunEvent => ({ seq: 1, ts: 1, runId: 'r', ...body }) as RunEvent
+  const step = (extra: Partial<StepRun> = {}): StepRun => ({ path: 'a', stepId: 'a', title: 'Implement', kind: 'generate', status: 'succeeded', output: '', ...extra })
+
+  it('shows the reviewer feedback on a retry and marks it as a warning', () => {
+    const retry = ev({ type: 'approval.resolved', path: 'a', action: 'reject', edited: false, reason: 'Handle IPv6', retry: true })
+    expect(describeEvent(retry)).toBe('rejected, retry requested · a · feedback: “Handle IPv6”')
+    expect(eventTone(retry)).toBe('warning')
+  })
+
+  it('keeps plain rejections and approvals as they were', () => {
+    const reject = ev({ type: 'approval.resolved', path: 'a', action: 'reject', edited: false, reason: 'no' })
+    expect(describeEvent(reject)).toBe('reject · a · feedback: “no”')
+    expect(eventTone(reject)).toBe('error')
+    const approve = ev({ type: 'approval.resolved', path: 'a', action: 'approve', edited: true })
+    expect(describeEvent(approve)).toBe('approve (output edited) · a')
+    expect(eventTone(approve)).toBe('success')
+  })
+
+  it('describes commits, command gates, exit codes and costs', () => {
+    expect(describeEvent(ev({ type: 'git.committed', sha: 'abc1234', files: ['a', 'b'], message: 'Add it' }))).toBe('abc1234 · 2 files · Add it')
+    expect(eventTone(ev({ type: 'git.committed', sha: 'x', files: [], message: '' }))).toBe('success')
+    expect(describeEvent(ev({ type: 'approval.requested', path: 'c', gate: 'before', step: step({ kind: 'command', title: 'Run tests', command: 'npm test' }) }))).toBe('before gate · Run tests · $ npm test')
+    expect(describeEvent(ev({ type: 'step.finished', step: step({ kind: 'command', exitCode: 1, usage: undefined }) }))).toContain('exit 1')
+    expect(describeEvent(ev({ type: 'step.finished', step: step({ exitCode: null }) }))).toContain('killed')
+    expect(describeEvent(ev({ type: 'run.finished', status: 'succeeded', usage: { inputTokens: 1000, outputTokens: 500, costUsd: 0.1234 } }))).toBe('succeeded · 1.0k in · 500 out · $0.123 (estimate)')
+    expect(describeEvent(ev({ type: 'run.finished', status: 'succeeded', usage: { inputTokens: 1, outputTokens: 1 } }))).toBe('succeeded · 1 in · 1 out')
+  })
+})

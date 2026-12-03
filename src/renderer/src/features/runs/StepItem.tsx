@@ -1,59 +1,85 @@
 import type { StepRun } from '@shared/domain'
-import { Badge, StatusIcon } from '@/components/Badge'
-import { Icon } from '@/components/Icon'
+import { Badge, StatusIcon, type Tone } from '@/components/Badge'
+import { CostLabel } from '@/components/CostLabel'
+import { Icon, type IconName } from '@/components/Icon'
 import { formatDuration, formatUsage } from '@/lib/format'
 import type { ApprovalGate } from '@/lib/runReducer'
-import { STEP_STATUS_LABEL, stepDurationMs } from '@/lib/runs'
+import { exitLabel, retryLabel, STEP_STATUS_LABEL, stepDurationMs } from '@/lib/runs'
 import { KIND_META } from '@/lib/steps'
-import type { TimelineNode } from '@/lib/timeline'
+import { summarizeGroup, type TimelineNode } from '@/lib/timeline'
 import { ApprovalPanel } from './ApprovalPanel'
 import { StepOutput } from './StepOutput'
 
 interface Props {
   runId: string
+  /** Working directory shown on command approvals. */
+  projectPath?: string
   node: TimelineNode
   gates: Record<string, ApprovalGate>
   now: number
   isOpen(step: StepRun): boolean
   onToggle(step: StepRun): void
   onSaveToMemory(step: StepRun): void
+  /** A child shown side by side inside a parallel group. */
+  branch?: boolean
 }
 
-export function StepItem({ runId, node, gates, now, isOpen, onToggle, onSaveToMemory }: Props) {
+const KIND_ICON: Partial<Record<StepRun['kind'], IconName>> = { loop: 'loop', command: 'terminal', parallel: 'fork' }
+const KIND_TONE: Partial<Record<StepRun['kind'], Tone>> = { loop: 'info', command: 'accent', parallel: 'info' }
+
+export function StepItem({ runId, projectPath, node, gates, now, isOpen, onToggle, onSaveToMemory, branch }: Props) {
   const { stepRun: step } = node
   const isLoop = step.kind === 'loop'
+  const isGroup = step.kind === 'parallel'
   const open = isOpen(step)
   const duration = stepDurationMs(step, now)
   const gate = gates[step.path]
   const panelId = `step-panel-${step.path}`
   const model = [step.providerName ?? step.providerId, step.model].filter(Boolean).join(' · ')
   const hasContent = step.status !== 'pending' && step.status !== 'skipped'
+  const exit = step.kind === 'command' ? exitLabel(step.exitCode) : undefined
+  const retries = step.retries ?? 0
+  const summary = isGroup ? summarizeGroup(node.children.map((c) => c.stepRun)) : undefined
 
   return (
-    <li className={`timeline__item timeline__item--${step.status}`}>
+    <li className={`timeline__item timeline__item--${step.status}${branch ? ' timeline__item--branch' : ''}`} data-step-path={step.path}>
       <div className="timeline__rail" aria-hidden="true" />
       <div className="timeline__marker"><StatusIcon status={step.status} /></div>
       <div className="timeline__card">
         <button
           type="button"
           className="timeline__header"
-          aria-expanded={hasContent ? open : undefined}
-          aria-controls={hasContent ? panelId : undefined}
-          disabled={!hasContent}
+          aria-expanded={hasContent && !isGroup ? open : undefined}
+          aria-controls={hasContent && !isGroup ? panelId : undefined}
+          disabled={!hasContent || isGroup}
           onClick={() => onToggle(step)}
         >
           <span className="timeline__title">{step.title}</span>
-          <Badge icon={isLoop ? 'loop' : undefined} tone={isLoop ? 'info' : 'neutral'}>{KIND_META[step.kind].label}</Badge>
+          <Badge icon={KIND_ICON[step.kind]} tone={KIND_TONE[step.kind] ?? 'neutral'}>{KIND_META[step.kind].label}</Badge>
+          {retries > 0 ? (
+            <Badge tone="warning" icon="refresh" title={`The reviewer rejected the output and asked for another attempt (${retryLabel(retries)})`}>{retryLabel(retries)}</Badge>
+          ) : null}
+          {exit ? (
+            <span className={`exit-chip exit-chip--${exit.tone}`} title={step.exitCode === 0 ? 'The command succeeded' : 'The command did not succeed'}>{exit.text}</span>
+          ) : null}
           <span className={`timeline__status timeline__status--${step.status}`}>{STEP_STATUS_LABEL[step.status]}</span>
           <span className="timeline__tail">
-            {model ? <span className="timeline__model truncate">{model}</span> : null}
+            {model && !branch && step.status !== 'skipped' ? <span className="timeline__model truncate">{model}</span> : null}
             {step.usage ? <span className="timeline__usage faint">{formatUsage(step.usage)}</span> : null}
-            {duration !== undefined ? <span className="timeline__duration mono">{formatDuration(duration)}</span> : null}
-            {hasContent ? <Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} /> : null}
+            {step.usage ? <CostLabel usage={step.usage} focusable={false} /> : null}
+            {duration !== undefined && step.status !== 'skipped' ? <span className="timeline__duration mono">{formatDuration(duration)}</span> : null}
+            {hasContent && !isGroup ? <Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} /> : null}
           </span>
         </button>
 
-        {hasContent && open ? (
+        {step.status === 'skipped' ? (
+          <p className="timeline__skip">
+            <Icon name="skip" size={13} />
+            <span><strong>Skipped.</strong> {step.skipReason ?? 'This step did not run.'}</span>
+          </p>
+        ) : null}
+
+        {hasContent && open && !isGroup ? (
           <div className="timeline__body" id={panelId}>
             {step.error ? (
               <div className={`callout ${step.status === 'failed' ? 'callout--error' : 'callout--warning'}`} role="alert">
@@ -65,10 +91,52 @@ export function StepItem({ runId, node, gates, now, isOpen, onToggle, onSaveToMe
               </div>
             ) : null}
             {step.status === 'awaiting-approval' ? (
-              <ApprovalPanel key={step.path} runId={runId} step={step} gate={gate ?? (step.output.trim() === '' ? 'before' : 'after')} />
+              <ApprovalPanel
+                key={step.path}
+                runId={runId}
+                step={step}
+                gate={gate ?? (step.output.trim() === '' ? 'before' : 'after')}
+                projectPath={projectPath}
+              />
             ) : !isLoop ? (
               <StepOutput step={step} onSaveToMemory={onSaveToMemory} />
             ) : null}
+          </div>
+        ) : null}
+
+        {isGroup && summary ? (
+          <div className="timeline__group">
+            <div className="timeline__group-summary" role="status">
+              <span className="timeline__group-count">{summary.text}</span>
+              <progress
+                className="timeline__group-progress"
+                aria-label="Parallel steps finished"
+                max={Math.max(1, summary.total)}
+                value={summary.total - (summary.counts.pending ?? 0) - (summary.counts.running ?? 0) - (summary.counts['awaiting-approval'] ?? 0)}
+              />
+            </div>
+            {step.error ? (
+              <div className="callout callout--error" role="alert">
+                <Icon name="errorCircle" size={16} />
+                <div className="callout__body"><div className="callout__title">A parallel step failed</div>{step.error}</div>
+              </div>
+            ) : null}
+            <ul className="timeline timeline--branches" aria-label={`${step.title}: parallel steps`}>
+              {node.children.map((child) => (
+                <StepItem
+                  key={child.stepRun.path}
+                  branch
+                  runId={runId}
+                  projectPath={projectPath}
+                  node={child}
+                  gates={gates}
+                  now={now}
+                  isOpen={isOpen}
+                  onToggle={onToggle}
+                  onSaveToMemory={onSaveToMemory}
+                />
+              ))}
+            </ul>
           </div>
         ) : null}
 
@@ -82,6 +150,7 @@ export function StepItem({ runId, node, gates, now, isOpen, onToggle, onSaveToMe
                     <StepItem
                       key={child.stepRun.path}
                       runId={runId}
+                      projectPath={projectPath}
                       node={child}
                       gates={gates}
                       now={now}

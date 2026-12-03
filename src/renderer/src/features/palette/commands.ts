@@ -43,6 +43,7 @@ export function useStaticCommands(): PaletteItem[] {
       { id: 'import-file', title: 'Import workflow from file…', group: 'Actions', icon: 'upload', keywords: 'open json', run: () => void actions.fromFile() },
       { id: 'import-text', title: 'Import workflow from pasted JSON…', group: 'Actions', icon: 'braces', keywords: 'paste', run: actions.fromText },
       { id: 'open-settings', title: 'Open settings', group: 'Actions', icon: 'sliders', shortcut: 'mod+,', keywords: 'preferences providers', run: () => navigate({ page: 'settings' }) },
+      { id: 'open-setup', title: 'Open setup checklist', group: 'Actions', icon: 'clipboard', keywords: 'doctor check providers git keychain first run', run: () => navigate({ page: 'settings', section: 'setup' }) },
       { id: 'toggle-theme', title: 'Toggle theme', group: 'Actions', icon: 'sun', keywords: 'dark light appearance', run: toggleTheme },
       { id: 'toggle-sidebar', title: 'Toggle sidebar', group: 'Actions', icon: 'sidebar', shortcut: 'mod+b', run: toggleSidebar },
       { id: 'shortcuts', title: 'Show keyboard shortcuts', group: 'Actions', icon: 'help', shortcut: '?', keywords: 'help cheat sheet', run: () => setShortcutsOpen(true) },

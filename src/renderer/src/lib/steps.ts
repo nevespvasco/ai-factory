@@ -53,8 +53,27 @@ export const KIND_META: Record<StepKind, KindMeta> = {
     label: 'Loop',
     description: 'Repeat a group of steps until done',
     prompt: ''
+  },
+  command: {
+    label: 'Command',
+    description: 'Run a shell command in the project folder (no model call)',
+    prompt: ''
+  },
+  parallel: {
+    label: 'Parallel',
+    description: 'Run several steps at the same time',
+    prompt: ''
   }
 }
+
+/** Kinds that own child steps. They never nest. */
+export const CONTAINER_KINDS: readonly StepKind[] = ['loop', 'parallel']
+export const isContainer = (step: Pick<Step, 'kind'>): boolean => step.kind === 'loop' || step.kind === 'parallel'
+
+/** Kinds a leaf step can be switched between in the editor (containers keep their kind). */
+export const LEAF_KINDS: readonly StepKind[] = ['plan', 'generate', 'review', 'refine', 'test', 'document', 'custom', 'command']
+
+export const DEFAULT_COMMAND_TIMEOUT_SEC = 300
 
 export const STEP_KINDS = Object.keys(KIND_META) as StepKind[]
 
@@ -70,14 +89,39 @@ export function createStep(kind: StepKind): Step {
     remember: false,
     disabled: false
   }
-  if (kind !== 'loop') return base
-  return {
-    ...base,
-    title: 'Review and refine',
-    maxIterations: 3,
-    stopWhen: 'LGTM',
-    steps: [createStep('review'), createStep('refine')]
+  if (kind === 'loop') {
+    return {
+      ...base,
+      title: 'Review and refine',
+      maxIterations: 3,
+      stopWhen: 'LGTM',
+      steps: [createStep('review'), createStep('refine')]
+    }
   }
+  if (kind === 'parallel') {
+    return {
+      ...base,
+      title: 'Parallel group',
+      steps: [
+        { ...createStep('custom'), title: 'Branch A', prompt: '{{previous}}' },
+        { ...createStep('custom'), title: 'Branch B', prompt: '{{previous}}' }
+      ]
+    }
+  }
+  if (kind === 'command') return { ...base, title: 'Run command', command: '' }
+  return base
+}
+
+/**
+ * Switches a leaf step to another kind. Switching to `command` starts with an empty command and keeps the
+ * prompt out of the way; switching away drops the command-only fields so they cannot linger in the export.
+ */
+export function changeLeafKind(step: Step, kind: StepKind): Step {
+  if (kind === step.kind) return step
+  const { command: _command, allowFailure: _allow, timeoutSec: _timeout, ...rest } = step
+  if (kind === 'command') return { ...rest, kind, command: step.command ?? '' }
+  const prompt = step.kind === 'command' && rest.prompt.trim() === '' ? KIND_META[kind].prompt : rest.prompt
+  return { ...rest, kind, prompt }
 }
 
 /** Deep copy with fresh ids, so a duplicate never collides with the original in `steps.<id>.output`. */
@@ -99,33 +143,73 @@ export interface FlatStep {
   step: Step
   /** Id of the enclosing loop, if any. */
   loopId?: string
+  /** Id of the enclosing parallel group, if any. */
+  groupId?: string
 }
 
-/** Execution order: a loop is followed by its body steps. */
+/** Execution order: a loop or parallel group is followed by its children. */
 export function flattenSteps(steps: readonly Step[]): FlatStep[] {
   const out: FlatStep[] = []
   for (const step of steps) {
     out.push({ step })
-    for (const child of step.steps ?? []) out.push({ step: child, loopId: step.id })
+    for (const child of step.steps ?? []) {
+      out.push(step.kind === 'parallel' ? { step: child, groupId: step.id } : { step: child, loopId: step.id })
+    }
   }
   return out
 }
 
-/** Number of steps that call a model (loops themselves do not). */
+/** Number of steps that call a model (containers and command steps do not). */
 export function countLeafSteps(steps: readonly Step[]): number {
   return steps.reduce(
-    (total, step) => total + (step.kind === 'loop' ? countLeafSteps(step.steps ?? []) : 1),
+    (total, step) => total + (isContainer(step) ? countLeafSteps(step.steps ?? []) : step.kind === 'command' ? 0 : 1),
     0
   )
+}
+
+/** Number of command steps (they need a project folder). */
+export function countCommandSteps(steps: readonly Step[]): number {
+  return flattenSteps(steps).filter((f) => f.step.kind === 'command').length
+}
+
+/** Steps that run before `stepId` whose output it may read. Siblings of a parallel group run at the same time, so they are excluded. */
+function precedingSteps(flat: readonly FlatStep[], index: number): FlatStep[] {
+  const current = flat[index]
+  return flat.slice(0, Math.max(index, 0)).filter((f) => !(current?.groupId !== undefined && f.groupId === current.groupId))
+}
+
+export interface ConditionSource {
+  /** `previous` or a step id. */
+  id: string
+  label: string
+}
+
+/** Choices for a step's `when.source`: the previous output plus every earlier step that produces output. */
+export function conditionSources(steps: readonly Step[], stepId: string): ConditionSource[] {
+  const flat = flattenSteps(steps)
+  const index = flat.findIndex((f) => f.step.id === stepId)
+  return [
+    { id: 'previous', label: 'Previous output' },
+    ...precedingSteps(flat, index)
+      .filter((f) => !isContainer(f.step))
+      .map((f) => ({ id: f.step.id, label: `${f.step.title} output` }))
+  ]
 }
 
 export function lintContextFor(steps: readonly Step[], stepId: string): LintContext {
   const flat = flattenSteps(steps)
   const index = flat.findIndex((f) => f.step.id === stepId)
+  const current = flat[index]?.step
   return {
     currentId: stepId,
-    earlierStepIds: new Set(flat.slice(0, Math.max(index, 0)).map((f) => f.step.id)),
+    earlierStepIds: new Set(precedingSteps(flat, index).map((f) => f.step.id)),
     allStepIds: new Set(flat.map((f) => f.step.id)),
-    inLoop: flat[index]?.loopId !== undefined
+    inLoop: flat[index]?.loopId !== undefined,
+    retryable: current?.gate === 'after'
   }
+}
+
+/** True when a step (or any descendant) has this id. */
+export function containsStep(step: Step, id: string): boolean {
+  return step.id === id || (step.steps ?? []).some((child) => containsStep(child, id))
 }

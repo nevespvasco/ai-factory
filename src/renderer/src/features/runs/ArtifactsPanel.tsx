@@ -3,13 +3,19 @@ import type { Artifact, Run, StepRun } from '@shared/domain'
 import { api } from '@/api'
 import { Badge } from '@/components/Badge'
 import { Button } from '@/components/Button'
+import { ErrorState } from '@/components/EmptyState'
 import { Icon } from '@/components/Icon'
+import { SkeletonBlock } from '@/components/Skeleton'
+import { planPreview } from '@/lib/diff'
 import { errorMessage } from '@/lib/errors'
 import { pluralize } from '@/lib/format'
+import { defaultCommitMessage, pendingCommitFiles } from '@/lib/git'
+import { useAsync } from '@/lib/hooks'
 import { canProduceArtifacts } from '@/lib/runs'
 import { flattenTimeline, buildTimeline } from '@/lib/timeline'
 import { confirm } from '@/state/confirm'
 import { toast } from '@/state/toasts'
+import { DiffView } from './DiffView'
 
 interface Group {
   step: StepRun
@@ -48,24 +54,140 @@ function useArtifacts(run: Run): Group[] {
   return eligible.map((step) => ({ step, artifacts: groups[step.path] ?? [] })).filter((g) => g.artifacts.length > 0)
 }
 
-function ArtifactPreview({ artifact }: { artifact: Artifact }) {
-  const lines = artifact.content.split('\n')
-  const isNew = artifact.exists === false
+function NewFileLines({ lines }: { lines: readonly string[] }) {
+  return (
+    <pre className="artifact__code" tabIndex={0} aria-label="Proposed file contents">
+      {lines.map((line, i) => (
+        <span key={i} className="artifact__line artifact__line--add">
+          <span className="artifact__gutter" aria-hidden="true">+</span>
+          {line || ' '}
+          {'\n'}
+        </span>
+      ))}
+    </pre>
+  )
+}
+
+/** Shows what applying an artifact would change: a real diff against the file's current contents. */
+function ArtifactPreview({ artifact, projectPath }: { artifact: Artifact; projectPath: string | undefined }) {
+  const lookup = artifact.exists !== false && projectPath !== undefined
+  const { data, error, loading, reload } = useAsync(
+    () => (lookup ? api.project.readFile(projectPath, artifact.file) : Promise.resolve(undefined)),
+    [artifact.runId, artifact.path, artifact.file, projectPath, lookup]
+  )
+
+  if (lookup && error) return <ErrorState compact title="Could not read the current file" message={error} onRetry={reload} />
+  if (lookup && loading) return <SkeletonBlock rows={4} label="Loading current file" />
+
+  // Without a project folder there is nothing to compare with; an artifact the engine flagged as new is shown as all additions.
+  const plan = planPreview(artifact.content, lookup ? data : undefined)
+  const note = (tone: 'warning' | 'info', text: string) => (
+    <p className="artifact__note"><Icon name={tone === 'warning' ? 'alert' : 'info'} size={13} /> {text}</p>
+  )
   return (
     <div className="artifact__preview">
-      {artifact.exists ? (
-        <p className="artifact__note"><Icon name="alert" size={13} /> Replaces the existing file. The current contents are not shown here, so review the proposed version carefully.</p>
+      {plan.kind === 'new' ? (
+        <>
+          {artifact.exists === true && !lookup ? note('warning', 'Replaces an existing file. Set a project folder to compare against its current contents.') : null}
+          {artifact.exists === true && lookup ? note('info', 'The file no longer exists in the project, so it will be created.') : null}
+          <NewFileLines lines={plan.lines} />
+        </>
       ) : null}
-      <pre className="artifact__code" tabIndex={0}>
-        {lines.map((line, i) => (
-          <span key={i} className={`artifact__line${isNew ? ' artifact__line--add' : ''}`}>
-            <span className="artifact__gutter" aria-hidden="true">{isNew ? '+' : ' '}</span>
-            {line || ' '}
-            {'\n'}
-          </span>
-        ))}
-      </pre>
+      {plan.kind === 'identical' ? note('info', 'The proposed contents are identical to the current file. Applying changes nothing.') : null}
+      {plan.kind === 'binary' ? note('warning', 'The current file is binary, so no diff can be shown. Applying replaces it with the proposed text.') : null}
+      {plan.kind === 'truncated' ? (
+        <>
+          {note('warning', 'The current file is too large to load completely, so a diff would be misleading. Showing the proposed version only; review it carefully.')}
+          <NewFileLines lines={plan.lines} />
+        </>
+      ) : null}
+      {plan.kind === 'diff' ? (
+        <>
+          {plan.eolNote ? note('info', plan.eolNote) : null}
+          <DiffView rows={plan.rows} stats={plan.stats} label={`Changes to ${artifact.file}`} />
+        </>
+      ) : null}
     </div>
+  )
+}
+
+interface CommitState {
+  sha: string
+  files: string[]
+}
+
+/** After applying files: commit exactly those files from the run. */
+function CommitPanel({ run, files, committed, onCommitted }: { run: Run; files: string[]; committed: CommitState | undefined; onCommitted(state: CommitState): void }) {
+  const projectPath = run.factory.context.projectPath
+  const [message, setMessage] = useState(() => defaultCommitMessage(run.input))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+
+  const commit = async (): Promise<void> => {
+    if (!projectPath) return
+    setBusy(true)
+    setError(undefined)
+    try {
+      const { sha } = await api.git.commit({ projectPath, message: message.trim(), files, runId: run.id })
+      onCommitted({ sha, files })
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (files.length === 0) {
+    return committed ? (
+      <div className="callout callout--success commit" role="status">
+        <Icon name="checkCircle" size={16} />
+        <div className="callout__body">
+          <div className="callout__title">Committed <code>{committed.sha}</code></div>
+          {pluralize(committed.files.length, 'file')} committed from this run.
+        </div>
+      </div>
+    ) : null
+  }
+
+  return (
+    <section className="commit" aria-labelledby="commit-heading">
+      <div className="commit__head">
+        <Icon name="branch" size={16} />
+        <h4 id="commit-heading" className="commit__title">Commit applied files</h4>
+        <Badge>{files.length}</Badge>
+      </div>
+      <ul className="commit__files" aria-label="Files to commit">
+        {files.map((file) => <li key={file}><code>{file}</code></li>)}
+      </ul>
+      <label className="field__label" htmlFor="commit-message">Commit message</label>
+      <textarea
+        id="commit-message"
+        className="input"
+        rows={2}
+        value={message}
+        spellCheck
+        onChange={(e) => setMessage(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && message.trim()) {
+            e.preventDefault()
+            void commit()
+          }
+        }}
+      />
+      {error ? (
+        <div className="callout callout--error" role="alert">
+          <Icon name="errorCircle" size={16} />
+          <div className="callout__body"><div className="callout__title">Commit failed</div><pre className="commit__error">{error}</pre></div>
+        </div>
+      ) : null}
+      <div className="commit__actions">
+        <span className="faint">Stages only these files; nothing else in the working tree is touched.</span>
+        <span className="spacer" />
+        <Button variant="primary" icon="check" loading={busy} disabled={!projectPath || message.trim() === ''} onClick={() => void commit()}>
+          Commit
+        </Button>
+      </div>
+    </section>
   )
 }
 
@@ -74,10 +196,24 @@ export function ArtifactsPanel({ run }: { run: Run }) {
   const [applied, setApplied] = useState<Applied>({})
   const [previewing, setPreviewing] = useState<ReadonlySet<string>>(new Set())
   const [busy, setBusy] = useState(false)
+  const [uncommitted, setUncommitted] = useState<string[]>([])
+  const [committed, setCommitted] = useState<CommitState>()
   const projectPath = run.factory.context.projectPath
 
+  // Files applied in an earlier visit (and not committed since) come from the audit trail.
+  useEffect(() => {
+    let cancelled = false
+    api.runs
+      .events(run.id)
+      .then((events) => !cancelled && setUncommitted((current) => [...new Set([...pendingCommitFiles(events), ...current])]))
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [run.id])
+
   const all = groups.flatMap((g) => g.artifacts)
-  if (all.length === 0) return null
+  if (all.length === 0 && uncommitted.length === 0 && !committed) return null
   const pending = all.filter((a) => !applied[keyOf(a)])
 
   const apply = async (items: Artifact[]): Promise<void> => {
@@ -96,6 +232,8 @@ export function ArtifactsPanel({ run }: { run: Run }) {
       try {
         const result = await api.runs.applyArtifact(run.id, artifact)
         setApplied((a) => ({ ...a, [keyOf(artifact)]: result.created ? 'created' : 'updated' }))
+        setUncommitted((files) => (files.includes(result.file) ? files : [...files, result.file]))
+        setCommitted(undefined)
       } catch (error) {
         failures.push(`${artifact.file}: ${errorMessage(error)}`)
       }
@@ -104,6 +242,14 @@ export function ArtifactsPanel({ run }: { run: Run }) {
     const done = items.length - failures.length
     if (done > 0) toast.success(`Applied ${pluralize(done, 'file')}`, projectPath)
     if (failures.length > 0) toast.error(`${pluralize(failures.length, 'file')} not applied`, failures.join('\n'))
+  }
+
+  if (all.length === 0) {
+    return (
+      <section className="artifacts" aria-label="Applied files">
+        <CommitPanel run={run} files={uncommitted} committed={committed} onCommitted={(c) => { setUncommitted([]); setCommitted(c) }} />
+      </section>
+    )
   }
 
   return (
@@ -163,13 +309,22 @@ export function ArtifactsPanel({ run }: { run: Run }) {
                       Apply to project
                     </Button>
                   </div>
-                  {open ? <ArtifactPreview artifact={artifact} /> : null}
+                  {open ? <ArtifactPreview artifact={artifact} projectPath={projectPath} /> : null}
                 </li>
               )
             })}
           </ul>
         </div>
       ))}
+      <CommitPanel
+        run={run}
+        files={uncommitted}
+        committed={committed}
+        onCommitted={(c) => {
+          setUncommitted([])
+          setCommitted(c)
+        }}
+      />
     </section>
   )
 }

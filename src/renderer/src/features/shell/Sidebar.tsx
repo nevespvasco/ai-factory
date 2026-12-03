@@ -57,15 +57,17 @@ export function Sidebar() {
           shortcut="mod+b"
           size="sm"
           onClick={toggleSidebar}
-          tooltipSide="bottom"
+          tooltipSide={collapsed ? 'right' : 'bottom'}
         />
       </div>
 
-      <button type="button" className="sidebar__search" onClick={() => openPalette()} aria-label="Open command palette">
-        <Icon name="search" />
-        <span className="sidebar__search-label">Search or run…</span>
-        <Kbd shortcut="mod+k" />
-      </button>
+      <Tooltip label="Search or run…" shortcut="mod+k" side="right">
+        <button type="button" className="sidebar__search" onClick={() => openPalette()} aria-label="Open command palette">
+          <Icon name="search" />
+          <span className="sidebar__search-label">Search or run…</span>
+          <Kbd shortcut="mod+k" />
+        </button>
+      </Tooltip>
 
       <nav className="sidebar__nav" aria-label="Main">
         <ul>
@@ -74,7 +76,7 @@ export function Sidebar() {
             const badge = p.route.page === 'history' ? awaiting : 0
             return (
               <li key={p.route.page}>
-                <Tooltip label={p.label} shortcut={p.key} side="top">
+                <Tooltip label={p.label} shortcut={p.key} side={collapsed ? 'right' : 'top'}>
                   <Link
                     to={p.route}
                     className={`sidebar__link sidebar__link--nav${current ? ' is-active' : ''}`}

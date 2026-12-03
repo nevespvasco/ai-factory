@@ -1,16 +1,36 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import type { Gate, Step, StepKind } from '@shared/domain'
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import type { Condition, Gate, Step, StepKind } from '@shared/domain'
 import { Badge, type Tone } from '@/components/Badge'
 import { Button, IconButton } from '@/components/Button'
 import { Field, NumberField, Segmented, Select, Switch } from '@/components/Fields'
-import { Icon } from '@/components/Icon'
+import { Icon, type IconName } from '@/components/Icon'
 import { Menu } from '@/components/Menu'
 import { ProviderModelPicker } from '@/components/ProviderModelPicker'
+import { CONDITION_OPS, describeCondition, validateCondition } from '@/lib/condition'
 import { excerpt } from '@/lib/format'
-import { createStep, duplicateStep, KIND_META, lintContextFor, moveItem, STEP_KINDS } from '@/lib/steps'
+import {
+  changeLeafKind,
+  conditionSources,
+  containsStep,
+  createStep,
+  DEFAULT_COMMAND_TIMEOUT_SEC,
+  duplicateStep,
+  isContainer,
+  KIND_META,
+  LEAF_KINDS,
+  lintContextFor,
+  moveItem
+} from '@/lib/steps'
 import { lintTemplate } from '@/lib/templateLint'
 import { useCatalog } from '@/state/catalog'
 import { VariablesBar } from './VariablesBar'
+
+/** Set by the designer (e.g. from the Flow view) to open and focus one step wherever it is nested. */
+export interface StepFocus {
+  id: string
+  nonce: number
+}
+export const StepFocusContext = createContext<StepFocus | null>(null)
 
 const KIND_TONE: Record<StepKind, Tone> = {
   plan: 'info',
@@ -20,8 +40,15 @@ const KIND_TONE: Record<StepKind, Tone> = {
   test: 'success',
   document: 'neutral',
   custom: 'neutral',
-  loop: 'info'
+  loop: 'info',
+  command: 'accent',
+  parallel: 'info'
 }
+
+const KIND_ICON: Partial<Record<StepKind, IconName>> = { loop: 'loop', command: 'terminal', parallel: 'fork' }
+
+/** The order of the "Add step" menu: model steps, then commands, then the two containers. */
+const ADD_ORDER: StepKind[] = [...LEAF_KINDS.filter((k) => k !== 'command'), 'command', 'loop', 'parallel']
 
 const GATE_OPTIONS: { value: Gate; label: string }[] = [
   { value: 'none', label: 'None' },
@@ -40,12 +67,16 @@ interface ListProps {
   onChange(steps: Step[]): void
   /** The whole factory's steps, so references can be linted across loops. */
   rootSteps: Step[]
-  nested?: boolean
+  /** Set for the body of a loop or the children of a parallel group (neither nests). */
+  nested?: 'loop' | 'parallel'
+  /** The factory's project folder; command steps need one. */
+  projectPath?: string
 }
 
-export function StepList({ steps, onChange, rootSteps, nested }: ListProps) {
+export function StepList({ steps, onChange, rootSteps, nested, projectPath }: ListProps) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const justAdded = useRef<string | undefined>(undefined)
+  const focus = useContext(StepFocusContext)
 
   const toggle = (id: string, open?: boolean): void =>
     setExpanded((current) => {
@@ -61,6 +92,23 @@ export function StepList({ steps, onChange, rootSteps, nested }: ListProps) {
     justAdded.current = undefined
     document.querySelector<HTMLElement>(`[data-step-id="${id}"] [data-step-title]`)?.focus()
   }, [steps])
+
+  // Asked to show a step: open every card on the way down and focus the target once it is rendered.
+  useEffect(() => {
+    if (!focus) return
+    const owner = steps.find((s) => containsStep(s, focus.id))
+    if (!owner) return
+    toggle(owner.id, true)
+    if (owner.id !== focus.id) return
+    const frame = requestAnimationFrame(() => {
+      const card = [...document.querySelectorAll<HTMLElement>('[data-step-id]')].find((el) => el.dataset.stepId === focus.id)
+      card?.scrollIntoView({ block: 'center' })
+      card?.querySelector<HTMLElement>('[data-step-title]')?.focus()
+    })
+    return () => cancelAnimationFrame(frame)
+    // Only a new request (nonce) should move focus, not later edits to the list.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus?.nonce])
 
   const add = (kind: StepKind): void => {
     const step = createStep(kind)
@@ -78,17 +126,23 @@ export function StepList({ steps, onChange, rootSteps, nested }: ListProps) {
     })
   }
 
-  const addItems = STEP_KINDS.filter((k) => !(nested && k === 'loop')).map((kind) => ({
+  const addItems = ADD_ORDER.filter((k) => !(nested && isContainer({ kind: k }))).map((kind) => ({
     id: kind,
     label: KIND_META[kind].label,
-    icon: (kind === 'loop' ? 'loop' : 'plus') as 'loop' | 'plus',
+    icon: KIND_ICON[kind] ?? ('plus' as const),
     onSelect: () => add(kind)
   }))
 
   return (
     <div className={`step-list${nested ? ' step-list--nested' : ''}`}>
       {steps.length === 0 ? (
-        <p className="step-list__empty">{nested ? 'The loop body is empty. Add a step to repeat.' : 'No steps yet. Add one to get started.'}</p>
+        <p className="step-list__empty">
+          {nested === 'loop'
+            ? 'The loop body is empty. Add a step to repeat.'
+            : nested === 'parallel'
+              ? 'The group is empty. Add steps to run side by side.'
+              : 'No steps yet. Add one to get started.'}
+        </p>
       ) : (
         <ol className="step-list__items">
           {steps.map((step, index) => (
@@ -98,6 +152,7 @@ export function StepList({ steps, onChange, rootSteps, nested }: ListProps) {
                 index={index}
                 count={steps.length}
                 rootSteps={rootSteps}
+                projectPath={projectPath}
                 expanded={expanded.has(step.id)}
                 onToggle={() => toggle(step.id)}
                 onChange={(next) => onChange(steps.map((s) => (s.id === step.id ? next : s)))}
@@ -117,7 +172,7 @@ export function StepList({ steps, onChange, rootSteps, nested }: ListProps) {
         </ol>
       )}
       <div className="step-list__footer">
-        <Menu label={nested ? 'Add step to loop' : 'Add step'} icon="plus" size="sm" items={addItems} />
+        <Menu label={nested === 'loop' ? 'Add step to loop' : nested === 'parallel' ? 'Add step to group' : 'Add step'} icon="plus" size="sm" items={addItems} />
       </div>
     </div>
   )
@@ -128,6 +183,7 @@ interface CardProps {
   index: number
   count: number
   rootSteps: Step[]
+  projectPath?: string
   expanded: boolean
   onToggle(): void
   onChange(step: Step): void
@@ -136,8 +192,11 @@ interface CardProps {
   onMove(direction: -1 | 1): void
 }
 
-function StepCard({ step, index, count, rootSteps, expanded, onToggle, onChange, onRemove, onDuplicate, onMove }: CardProps) {
+function StepCard({ step, index, count, rootSteps, projectPath, expanded, onToggle, onChange, onRemove, onDuplicate, onMove }: CardProps) {
   const isLoop = step.kind === 'loop'
+  const isGroup = step.kind === 'parallel'
+  const isContainerStep = isLoop || isGroup
+  const isCommand = step.kind === 'command'
   const promptRef = useRef<HTMLTextAreaElement>(null)
   const systemRef = useRef<HTMLTextAreaElement>(null)
   const [target, setTarget] = useState<'prompt' | 'system'>('prompt')
@@ -146,9 +205,12 @@ function StepCard({ step, index, count, rootSteps, expanded, onToggle, onChange,
   const bodyId = `step-body-${step.id}`
 
   const ctx = useMemo(() => lintContextFor(rootSteps, step.id), [rootSteps, step.id])
-  const promptIssues = useMemo(() => (isLoop ? [] : lintTemplate(step.prompt, ctx)), [isLoop, step.prompt, ctx])
-  const systemIssues = useMemo(() => (isLoop || !step.system ? [] : lintTemplate(step.system, ctx)), [isLoop, step.system, ctx])
-  const issueCount = promptIssues.length + systemIssues.length
+  const templated = !isContainerStep && !isCommand
+  const promptIssues = useMemo(() => (templated ? lintTemplate(step.prompt, ctx) : []), [templated, step.prompt, ctx])
+  const systemIssues = useMemo(() => (templated && step.system ? lintTemplate(step.system, { ...ctx, field: 'system' }) : []), [templated, step.system, ctx])
+  const conditionIssue = useMemo(() => conditionProblem(step, rootSteps), [step, rootSteps])
+  const commandIssue = isCommand && (step.command ?? '').trim() === '' ? 'Enter the command to run.' : undefined
+  const issueCount = promptIssues.length + systemIssues.length + (conditionIssue ? 1 : 0) + (commandIssue ? 1 : 0) + (isCommand && !projectPath ? 1 : 0)
 
   const insert = (token: string): void => {
     const field = target === 'system' ? 'system' : 'prompt'
@@ -173,7 +235,7 @@ function StepCard({ step, index, count, rootSteps, expanded, onToggle, onChange,
 
   return (
     <article
-      className={`step-card${step.disabled ? ' step-card--disabled' : ''}${isLoop ? ' step-card--loop' : ''}`}
+      className={`step-card${step.disabled ? ' step-card--disabled' : ''}${isLoop ? ' step-card--loop' : ''}${isGroup ? ' step-card--parallel' : ''}${isCommand ? ' step-card--command' : ''}`}
       data-step-id={step.id}
       onKeyDown={onKeyDown}
       aria-label={`Step ${index + 1}: ${step.title}`}
@@ -190,7 +252,7 @@ function StepCard({ step, index, count, rootSteps, expanded, onToggle, onChange,
         >
           <Icon name={expanded ? 'chevronDown' : 'chevronRight'} />
         </button>
-        <Badge tone={KIND_TONE[step.kind]} icon={isLoop ? 'loop' : undefined}>{KIND_META[step.kind].label}</Badge>
+        <Badge tone={KIND_TONE[step.kind]} icon={KIND_ICON[step.kind]}>{KIND_META[step.kind].label}</Badge>
         <input
           className="step-card__title"
           data-step-title
@@ -203,7 +265,9 @@ function StepCard({ step, index, count, rootSteps, expanded, onToggle, onChange,
         />
         <div className="step-card__badges">
           {issueCount > 0 ? <Badge tone="warning" icon="alert" title="Template warnings">{issueCount}</Badge> : null}
+          {step.when ? <Badge tone="info" icon="diamond" title={describeCondition(step.when, (id) => rootStepTitle(rootSteps, id))}>Conditional</Badge> : null}
           {step.gate !== 'none' ? <Badge tone="warning" icon="pause">Gate {step.gate}</Badge> : null}
+          {isCommand && step.allowFailure ? <Badge title="A non-zero exit code does not fail the run">Allows failure</Badge> : null}
           {providerName ? <Badge icon="sparkles">{providerName}{step.model ? ` · ${step.model}` : ''}</Badge> : null}
           {step.remember ? <Badge icon="bookmark">Remember</Badge> : null}
           {step.disabled ? <Badge>Disabled</Badge> : null}
@@ -216,7 +280,17 @@ function StepCard({ step, index, count, rootSteps, expanded, onToggle, onChange,
         </div>
       </div>
 
-      {!expanded && !isLoop ? <p className="step-card__preview mono truncate">{excerpt(step.prompt, 140) || 'Empty prompt'}</p> : null}
+      {!expanded ? (
+        <p className="step-card__preview mono truncate">
+          {isCommand
+            ? `$ ${excerpt(step.command ?? '', 140) || '(no command)'}`
+            : isLoop
+              ? `Repeats ${(step.steps ?? []).length} step${(step.steps ?? []).length === 1 ? '' : 's'}, up to ${step.maxIterations ?? 3} times`
+              : isGroup
+                ? `${(step.steps ?? []).length} step${(step.steps ?? []).length === 1 ? '' : 's'} in parallel`
+                : excerpt(step.prompt, 140) || 'Empty prompt'}
+        </p>
+      ) : null}
 
       {expanded ? (
         <div className="step-card__body" id={bodyId}>
@@ -243,24 +317,43 @@ function StepCard({ step, index, count, rootSteps, expanded, onToggle, onChange,
               <div>
                 <h4 className="step-card__section">Loop body</h4>
                 <StepList
-                  nested
+                  nested="loop"
                   steps={step.steps ?? []}
                   rootSteps={rootSteps}
+                  projectPath={projectPath}
                   onChange={(steps) => onChange({ ...step, steps })}
                 />
               </div>
             </>
+          ) : isGroup ? (
+            <div>
+              <h4 className="step-card__section">Steps that run at the same time</h4>
+              <p className="field__hint step-card__note">
+                Children start together and cannot read each other&apos;s output. The group finishes when all of them have, and passes their combined output on as the previous output.
+              </p>
+              <StepList
+                nested="parallel"
+                steps={step.steps ?? []}
+                rootSteps={rootSteps}
+                projectPath={projectPath}
+                onChange={(steps) => onChange({ ...step, steps })}
+              />
+            </div>
           ) : (
             <>
               <Field label="Kind">
                 {(id) => (
-                  <Select id={id} value={step.kind} onChange={(e) => onChange({ ...step, kind: e.target.value as StepKind })}>
-                    {STEP_KINDS.filter((k) => k !== 'loop').map((k) => (
+                  <Select id={id} value={step.kind} onChange={(e) => onChange(changeLeafKind(step, e.target.value as StepKind))}>
+                    {LEAF_KINDS.map((k) => (
                       <option key={k} value={k}>{KIND_META[k].label} — {KIND_META[k].description}</option>
                     ))}
                   </Select>
                 )}
               </Field>
+              {isCommand ? (
+                <CommandFields step={step} projectPath={projectPath} issue={commandIssue} onChange={onChange} />
+              ) : (
+              <>
               <Field label="Prompt">
                 {(id) => (
                   <>
@@ -302,7 +395,7 @@ function StepCard({ step, index, count, rootSteps, expanded, onToggle, onChange,
                   <Button size="sm" variant="ghost" icon="plus" onClick={() => setSystemOpen(true)}>Add system prompt</Button>
                 </div>
               )}
-              <VariablesBar steps={rootSteps} stepId={step.id} inLoop={ctx.inLoop} onInsert={insert} />
+              <VariablesBar steps={rootSteps} stepId={step.id} inLoop={ctx.inLoop} field={target} retryable={step.gate === 'after'} onInsert={insert} />
               <div className="form-row">
                 <div className="field">
                   <span className="field__label">Provider override</span>
@@ -319,6 +412,19 @@ function StepCard({ step, index, count, rootSteps, expanded, onToggle, onChange,
                   <p className="field__hint">{GATE_HINT[step.gate]}</p>
                 </div>
               </div>
+              </>
+              )}
+              {isCommand ? (
+                <div className="field">
+                  <span className="field__label">Approval gate</span>
+                  <Segmented label="Approval gate" value={step.gate} options={GATE_OPTIONS} onChange={(gate) => onChange({ ...step, gate })} />
+                  <p className="field__hint">
+                    {step.gate === 'none'
+                      ? 'The command still asks for approval before it runs, unless this factory trusts commands (Design tab → Safety and budget).'
+                      : GATE_HINT[step.gate]}
+                  </p>
+                </div>
+              ) : null}
               <div className="form-row form-row--switches">
                 <Switch
                   checked={step.remember}
@@ -335,9 +441,10 @@ function StepCard({ step, index, count, rootSteps, expanded, onToggle, onChange,
               </div>
             </>
           )}
-          {isLoop ? (
-            <Switch checked={step.disabled} onChange={(disabled) => onChange({ ...step, disabled })} label="Skip this loop" />
+          {isContainerStep ? (
+            <Switch checked={step.disabled} onChange={(disabled) => onChange({ ...step, disabled })} label={isLoop ? 'Skip this loop' : 'Skip this group'} />
           ) : null}
+          <ConditionEditor step={step} rootSteps={rootSteps} onChange={(when) => onChange(when ? { ...step, when } : withoutWhen(step))} />
         </div>
       ) : null}
     </article>
@@ -357,5 +464,136 @@ function LintList({ issues }: { issues: ReturnType<typeof lintTemplate> }) {
         </li>
       ))}
     </ul>
+  )
+}
+
+function withoutWhen(step: Step): Step {
+  const { when: _when, ...rest } = step
+  return rest
+}
+
+function rootStepTitle(rootSteps: readonly Step[], id: string): string {
+  const found = rootSteps.flatMap((s) => [s, ...(s.steps ?? [])]).find((s) => s.id === id)
+  return found ? `${found.title} output` : id
+}
+
+/** The problem with a step's `when`, if any (shown on the card and in the editor). */
+function conditionProblem(step: Step, rootSteps: Step[]): string | undefined {
+  if (!step.when) return undefined
+  const sources = conditionSources(rootSteps, step.id)
+  if (!sources.some((s) => s.id === step.when?.source)) return 'The step this condition reads does not run before this step.'
+  return validateCondition(step.when)
+}
+
+const DEFAULT_CONDITION: Condition = { source: 'previous', op: 'contains', value: '' }
+
+function ConditionEditor({ step, rootSteps, onChange }: { step: Step; rootSteps: Step[]; onChange(when: Condition | undefined): void }) {
+  const sources = useMemo(() => conditionSources(rootSteps, step.id), [rootSteps, step.id])
+  const when = step.when
+  const valueError = when ? validateCondition(when) : undefined
+  const sourceError = when && !sources.some((s) => s.id === when.source) ? 'The step this condition reads does not run before this step.' : undefined
+  return (
+    <fieldset className="condition">
+      <legend className="sr-only">Condition</legend>
+      <Switch
+        checked={when !== undefined}
+        onChange={(on) => onChange(on ? DEFAULT_CONDITION : undefined)}
+        label="Run only when…"
+        description="A false condition skips the step; it does not fail the run."
+      />
+      {when ? (
+        <>
+          <div className="condition__row">
+            <Field label="Look at" error={sourceError}>
+              {(id) => (
+                <Select id={id} value={when.source} onChange={(e) => onChange({ ...when, source: e.target.value })}>
+                  {sourceError ? <option value={when.source}>{when.source} (unavailable)</option> : null}
+                  {sources.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                </Select>
+              )}
+            </Field>
+            <Field label="Condition">
+              {(id) => (
+                <Select id={id} value={when.op} onChange={(e) => onChange({ ...when, op: e.target.value as Condition['op'] })}>
+                  {CONDITION_OPS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                </Select>
+              )}
+            </Field>
+            <Field label={when.op === 'matches' ? 'Regular expression' : 'Text'} error={valueError} hint={when.op === 'matches' ? 'Case-insensitive, e.g. ^(ok|LGTM)' : 'Case-insensitive.'} className="condition__value">
+              {(id) => (
+                <input
+                  id={id}
+                  className={`input${when.op === 'matches' ? ' input--mono' : ''}`}
+                  value={when.value}
+                  spellCheck={false}
+                  aria-invalid={valueError ? true : undefined}
+                  placeholder={when.op === 'matches' ? 'LGTM|approved' : 'e.g. LGTM'}
+                  onChange={(e) => onChange({ ...when, value: e.target.value })}
+                />
+              )}
+            </Field>
+          </div>
+        </>
+      ) : null}
+    </fieldset>
+  )
+}
+
+function CommandFields({ step, projectPath, issue, onChange }: { step: Step; projectPath?: string; issue?: string; onChange(step: Step): void }) {
+  return (
+    <>
+      {!projectPath ? (
+        <div className="callout callout--warning" role="alert">
+          <Icon name="alert" size={16} />
+          <div className="callout__body">
+            <div className="callout__title">This step needs a project folder</div>
+            Commands run in the project folder. Choose one on the Context tab, otherwise this step cannot run.
+          </div>
+        </div>
+      ) : null}
+      <Field
+        label="Command"
+        error={issue}
+        hint={
+          <>
+            Run with <code>sh -c</code> in <code>{projectPath ?? 'the project folder'}</code>. It is <strong>not templated</strong>: <code>{'{{…}}'}</code> is not replaced, so model output can never end up in a shell command.
+          </>
+        }
+      >
+        {(id) => (
+          <textarea
+            id={id}
+            className="input input--mono step-card__command"
+            rows={Math.min(8, Math.max(3, (step.command ?? '').split('\n').length + 1))}
+            spellCheck={false}
+            value={step.command ?? ''}
+            placeholder="npm test"
+            aria-invalid={issue ? true : undefined}
+            onChange={(e) => onChange({ ...step, command: e.target.value })}
+          />
+        )}
+      </Field>
+      <div className="form-row">
+        <Field label="Timeout (seconds)" hint={`The process group is killed after this long. Default ${DEFAULT_COMMAND_TIMEOUT_SEC}.`}>
+          {(id) => (
+            <NumberField
+              id={id}
+              min={1}
+              max={3600}
+              value={step.timeoutSec ?? DEFAULT_COMMAND_TIMEOUT_SEC}
+              onCommit={(timeoutSec) => onChange({ ...step, timeoutSec: timeoutSec === DEFAULT_COMMAND_TIMEOUT_SEC ? undefined : timeoutSec })}
+            />
+          )}
+        </Field>
+        <div className="field">
+          <Switch
+            checked={step.allowFailure ?? false}
+            onChange={(allowFailure) => onChange({ ...step, allowFailure: allowFailure || undefined })}
+            label="Allow non-zero exit (test loops)"
+            description="A failing exit code is recorded in the output instead of failing the run, so a later step can react to it."
+          />
+        </div>
+      </div>
+    </>
   )
 }

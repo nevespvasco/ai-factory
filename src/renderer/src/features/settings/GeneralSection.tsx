@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Field, NumberField, Segmented, Select } from '@/components/Fields'
+import { Field, NumberField, Segmented, Select, Switch } from '@/components/Fields'
 import { ErrorState } from '@/components/EmptyState'
 import { SkeletonBlock } from '@/components/Skeleton'
 import { useDebounced } from '@/lib/hooks'
@@ -76,6 +76,16 @@ export function GeneralSection() {
         <Field label="Runs kept in history" hint="Oldest runs are pruned beyond this. 0 keeps everything.">
           {(id) => <NumberField id={id} min={0} max={100_000} step={50} value={settings.maxRunsKept} onCommit={(maxRunsKept) => void saveSettings({ maxRunsKept })} />}
         </Field>
+      </section>
+
+      <section className="card" aria-labelledby="scheduler-heading">
+        <h2 id="scheduler-heading" className="design__heading">Scheduled runs</h2>
+        <Switch
+          checked={settings.schedulerEnabled}
+          onChange={(schedulerEnabled) => void saveSettings({ schedulerEnabled })}
+          label="Run scheduled factories"
+          description="Master switch for every factory schedule. Scheduled runs only fire while AI Factory is open, and command steps still need trusted commands or wait for your approval."
+        />
       </section>
     </div>
   )

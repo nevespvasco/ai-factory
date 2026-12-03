@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { ProviderConfig, ProviderTestResult, ProviderView } from '@shared/domain'
 import { api } from '@/api'
 import { Badge } from '@/components/Badge'
@@ -7,6 +7,7 @@ import { Combobox } from '@/components/Combobox'
 import { Field, NumberField, Segmented, Switch } from '@/components/Fields'
 import { Icon } from '@/components/Icon'
 import { errorMessage } from '@/lib/errors'
+import { FALLBACK_MODEL, parsePriceRows, rowsFromPricing, type PriceRow } from '@/lib/pricing'
 import { useCatalog } from '@/state/catalog'
 import { confirm } from '@/state/confirm'
 import { saveSettings } from '@/state/theme'
@@ -25,6 +26,90 @@ const lines = (text: string): string[] => text.split('\n').map((l) => l.trim()).
 function toConfig(provider: ProviderView | ProviderConfig): ProviderConfig {
   const { hasSecret: _hasSecret, ...config } = provider as ProviderView
   return config
+}
+
+/** Rows with a model id and the two prices. A `*` row is the fallback for any model without its own row. */
+function PricingTable({ rows, onChange, errors, models }: { rows: PriceRow[]; onChange(rows: PriceRow[]): void; errors: ReturnType<typeof parsePriceRows>['errors']; models: string[] }) {
+  const patch = (index: number, change: Partial<PriceRow>): void => onChange(rows.map((r, i) => (i === index ? { ...r, ...change } : r)))
+  const hasFallback = rows.some((r) => r.model.trim() === FALLBACK_MODEL)
+  const unpriced = models.filter((m) => !rows.some((r) => r.model.trim() === m))
+  return (
+    <section className="provider-section" aria-labelledby="pricing-heading">
+      <h3 id="pricing-heading" className="provider-section__title">Pricing</h3>
+      <p className="muted">
+        US dollars per <strong>million</strong> tokens. Used to estimate run cost and enforce factory budgets. Use <code>*</code> as the model for a fallback price. With no rows, runs on this provider are unpriced and show no cost.
+      </p>
+      {rows.length > 0 ? (
+        <table className="pricing">
+          <caption className="sr-only">Price per million tokens by model</caption>
+          <thead>
+            <tr>
+              <th scope="col">Model</th>
+              <th scope="col">Input $/MTok</th>
+              <th scope="col">Output $/MTok</th>
+              <th scope="col"><span className="sr-only">Remove</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row, index) => {
+              const e = errors[index]
+              return (
+                <tr key={index}>
+                  <td>
+                    <input
+                      className="input input--mono"
+                      aria-label={`Model for row ${index + 1}`}
+                      aria-invalid={e?.model ? true : undefined}
+                      value={row.model}
+                      placeholder="model id or *"
+                      spellCheck={false}
+                      list="pricing-models"
+                      onChange={(ev) => patch(index, { model: ev.target.value })}
+                    />
+                    {e?.model ? <p className="field__error" role="alert">{e.model}</p> : null}
+                  </td>
+                  <td>
+                    <input
+                      className="input input--number"
+                      aria-label={`Input price per million tokens for ${row.model || `row ${index + 1}`}`}
+                      aria-invalid={e?.input ? true : undefined}
+                      inputMode="decimal"
+                      value={row.input}
+                      placeholder="3"
+                      onChange={(ev) => patch(index, { input: ev.target.value })}
+                    />
+                    {e?.input ? <p className="field__error" role="alert">{e.input}</p> : null}
+                  </td>
+                  <td>
+                    <input
+                      className="input input--number"
+                      aria-label={`Output price per million tokens for ${row.model || `row ${index + 1}`}`}
+                      aria-invalid={e?.output ? true : undefined}
+                      inputMode="decimal"
+                      value={row.output}
+                      placeholder="15"
+                      onChange={(ev) => patch(index, { output: ev.target.value })}
+                    />
+                    {e?.output ? <p className="field__error" role="alert">{e.output}</p> : null}
+                  </td>
+                  <td>
+                    <IconButton icon="trash" label={`Remove price row ${index + 1}`} size="sm" onClick={() => onChange(rows.filter((_, i) => i !== index))} />
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      ) : (
+        <p className="faint">No prices set: cost is not estimated for this provider.</p>
+      )}
+      <datalist id="pricing-models">{models.map((m) => <option key={m} value={m} />)}</datalist>
+      <div className="row">
+        <Button size="sm" icon="plus" onClick={() => onChange([...rows, { model: unpriced[0] ?? '', input: '', output: '' }])}>Add model</Button>
+        {!hasFallback ? <Button size="sm" variant="ghost" onClick={() => onChange([...rows, { model: FALLBACK_MODEL, input: '', output: '' }])}>Add fallback (*)</Button> : null}
+      </div>
+    </section>
+  )
 }
 
 function SecretSection({ provider }: { provider: ProviderView }) {
@@ -134,12 +219,17 @@ export function ProviderEditor({ provider, isNew, onSaved, onCancelNew, onDelete
   const defaultId = useCatalog((s) => s.settings.data?.defaultProviderId)
   const [draft, setDraft] = useState<ProviderConfig>(() => toConfig(provider))
   const [modelsText, setModelsText] = useState(draft.models.join('\n'))
+  const [priceRows, setPriceRows] = useState<PriceRow[]>(() => rowsFromPricing(draft.pricing))
+  const priced = useMemo(() => parsePriceRows(priceRows), [priceRows])
   const [argsText, setArgsText] = useState(draft.args.join('\n'))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string>()
 
-  const stored = isNew ? undefined : toConfig(provider)
-  const dirty = isNew || JSON.stringify(stored) !== JSON.stringify(draft)
+  // `draft.pricing` is whatever the (validated) table currently says; an empty table means "unpriced".
+  const effective: ProviderConfig = { ...draft, pricing: priced.pricing }
+  const normalize = (c: ProviderConfig): ProviderConfig => ({ ...c, pricing: c.pricing && Object.keys(c.pricing).length > 0 ? c.pricing : undefined })
+  const stored = isNew ? undefined : normalize(toConfig(provider))
+  const dirty = isNew || JSON.stringify(stored) !== JSON.stringify(normalize(effective))
   const set = (patch: Partial<ProviderConfig>): void => setDraft((d) => ({ ...d, ...patch }))
   const isCli = draft.kind === 'cli'
   const view = provider as ProviderView
@@ -149,10 +239,14 @@ export function ProviderEditor({ provider, isNew, onSaved, onCancelNew, onDelete
       setError('Give the provider a name.')
       return false
     }
+    if (!priced.valid) {
+      setError('Fix the highlighted prices in the pricing table first.')
+      return false
+    }
     setSaving(true)
     setError(undefined)
     try {
-      const saved = await api.providers.save(draft)
+      const saved = await api.providers.save(effective)
       upsert(saved)
       toast.success('Provider saved', saved.name)
       onSaved(saved)
@@ -274,6 +368,8 @@ export function ProviderEditor({ provider, isNew, onSaved, onCancelNew, onDelete
           </>
         )}
 
+        <PricingTable rows={priceRows} onChange={setPriceRows} errors={priced.errors} models={[...new Set([draft.defaultModel, ...draft.models].filter(Boolean))]} />
+
         {error ? <div className="callout callout--error" role="alert"><Icon name="errorCircle" size={16} /><div className="callout__body">{error}</div></div> : null}
 
         <div className="provider-editor__actions">
@@ -281,7 +377,7 @@ export function ProviderEditor({ provider, isNew, onSaved, onCancelNew, onDelete
           {!isNew && !draft.builtin ? <Button variant="danger" icon="trash" onClick={() => void remove()}>Delete</Button> : null}
           <span className="spacer" />
           {dirty && !isNew ? <span className="faint">Unsaved changes</span> : null}
-          <Button variant="primary" loading={saving} disabled={!dirty} onClick={() => void save()}>{isNew ? 'Add provider' : 'Save changes'}</Button>
+          <Button variant="primary" loading={saving} disabled={!dirty || !priced.valid} onClick={() => void save()}>{isNew ? 'Add provider' : 'Save changes'}</Button>
         </div>
       </div>
 

@@ -1,33 +1,41 @@
-import { useState } from 'react'
 import { PageHeader } from '@/components/PageHeader'
 import { Tabs, tabPanelProps, type TabItem } from '@/components/Tabs'
 import { useDocumentTitle } from '@/lib/hooks'
+import { navigate, type SettingsSection } from '@/lib/router'
+import { summarizeChecks, useDoctor } from '@/state/doctor'
 import { AboutSection } from './AboutSection'
 import { GeneralSection } from './GeneralSection'
 import { ProvidersSection } from './ProvidersSection'
+import { SetupSection } from './SetupSection'
 import './settings.css'
 
-type Section = 'providers' | 'general' | 'about'
-
-const SECTIONS: readonly TabItem<Section>[] = [
-  { id: 'providers', label: 'Providers', icon: 'sparkles' },
-  { id: 'general', label: 'General', icon: 'sliders' },
-  { id: 'about', label: 'About', icon: 'info' }
-]
-
-export function SettingsPage() {
+export function SettingsPage({ section = 'providers' }: { section?: SettingsSection }) {
   useDocumentTitle('Settings · AI Factory')
-  const [section, setSection] = useState<Section>('providers')
+  const checks = useDoctor((s) => s.checks)
+  const problems = summarizeChecks(checks).fail
+  const sections: readonly TabItem<SettingsSection>[] = [
+    { id: 'providers', label: 'Providers', icon: 'sparkles' },
+    { id: 'general', label: 'General', icon: 'sliders' },
+    { id: 'setup', label: 'Setup', icon: 'clipboard', badge: problems || undefined },
+    { id: 'about', label: 'About', icon: 'info' }
+  ]
   return (
     <div className="page">
-      <PageHeader title="Settings" subtitle="AI backends, appearance and storage.">
+      <PageHeader title="Settings" subtitle="AI backends, appearance, setup and storage.">
         <div className="settings__tabs">
-          <Tabs<Section> label="Settings sections" idPrefix="settings" tabs={SECTIONS} value={section} onChange={setSection} />
+          <Tabs<SettingsSection>
+            label="Settings sections"
+            idPrefix="settings"
+            tabs={sections}
+            value={section}
+            onChange={(next) => navigate({ page: 'settings', section: next }, { replace: true })}
+          />
         </div>
       </PageHeader>
       <div className="page__inner" {...tabPanelProps('settings', section)}>
         {section === 'providers' ? <ProvidersSection /> : null}
         {section === 'general' ? <GeneralSection /> : null}
+        {section === 'setup' ? <SetupSection /> : null}
         {section === 'about' ? <AboutSection /> : null}
       </div>
     </div>

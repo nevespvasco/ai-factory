@@ -1,4 +1,4 @@
-import { create } from 'zustand'
+import { hotSingleton, hotStore } from './hot'
 
 export type ToastKind = 'success' | 'error' | 'warning' | 'info'
 
@@ -16,15 +16,15 @@ interface ToastState {
   dismiss(id: number): void
 }
 
-let nextId = 1
+const counter = hotSingleton(import.meta.hot, 'toasts.counter', () => ({ next: 1 }))
 const LIFETIME_MS: Record<ToastKind, number> = { success: 4000, info: 5000, warning: 9000, error: 9000 }
 
-export const useToasts = create<ToastState>((set, get) => ({
+export const useToasts = hotStore<ToastState>(import.meta.hot, 'toasts', (set, get) => ({
   toasts: [],
   push: (toast) => {
     // A repeated notification (e.g. the same validation hint) is not stacked.
     if (get().toasts.some((t) => t.kind === toast.kind && t.title === toast.title && t.message === toast.message)) return
-    const id = nextId++
+    const id = counter.next++
     set((s) => ({ toasts: [...s.toasts.slice(-4), { ...toast, id }] }))
     window.setTimeout(() => get().dismiss(id), LIFETIME_MS[toast.kind])
   },

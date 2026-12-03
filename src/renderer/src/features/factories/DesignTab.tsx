@@ -1,16 +1,37 @@
-import { useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Button } from '@/components/Button'
-import { Field } from '@/components/Fields'
+import { Field, Segmented } from '@/components/Fields'
+import { Icon } from '@/components/Icon'
 import { ProviderModelPicker } from '@/components/ProviderModelPicker'
 import { pluralize } from '@/lib/format'
-import { countLeafSteps } from '@/lib/steps'
+import { countCommandSteps, countLeafSteps } from '@/lib/steps'
 import { BreakdownDialog } from './BreakdownDialog'
-import { StepList } from './StepsEditor'
+import { FactorySettings } from './FactorySettings'
+import { FlowGraph } from './FlowGraph'
+import { StepFocusContext, StepList, type StepFocus } from './StepsEditor'
 import type { FactoryDraft } from './useFactoryDraft'
+
+type View = 'steps' | 'flow'
 
 export function DesignTab({ draft }: { draft: FactoryDraft }) {
   const { factory, update } = draft
   const [breakdownOpen, setBreakdownOpen] = useState(false)
+  const [view, setView] = useState<View>('steps')
+  const [focus, setFocus] = useState<StepFocus | null>(null)
+
+  // Clicking a node in the flow: go back to the list and open that step.
+  const selectFromFlow = useCallback((id: string) => {
+    setView('steps')
+    setFocus({ id, nonce: Date.now() })
+  }, [])
+
+  const steps = factory?.steps
+  const summary = useMemo(() => {
+    if (!steps) return ''
+    const commands = countCommandSteps(steps)
+    return `${pluralize(countLeafSteps(steps), 'model call')}${commands > 0 ? `, ${pluralize(commands, 'command')}` : ''} per run.`
+  }, [steps])
+
   if (!factory) return null
 
   return (
@@ -63,26 +84,54 @@ export function DesignTab({ draft }: { draft: FactoryDraft }) {
           </div>
         </section>
 
+        <FactorySettings draft={draft} />
+
         <section aria-labelledby="steps-heading">
           <div className="design__steps-head">
             <div>
               <h2 id="steps-heading" className="design__heading">Steps</h2>
-              <p className="muted">{pluralize(countLeafSteps(factory.steps), 'model call')} per run. Alt+↑/↓ reorders the focused step.</p>
+              <p className="muted">{summary} Alt+↑/↓ reorders the focused step.</p>
             </div>
-            <Button icon="sparkles" onClick={() => setBreakdownOpen(true)}>Break down a goal with AI</Button>
+            <div className="design__steps-actions">
+              <Segmented<View>
+                label="Steps view"
+                size="sm"
+                value={view}
+                options={[
+                  { value: 'steps', label: 'Steps' },
+                  { value: 'flow', label: 'Flow' }
+                ]}
+                onChange={(next) => {
+                  setFocus(null)
+                  setView(next)
+                }}
+              />
+              <Button icon="sparkles" onClick={() => setBreakdownOpen(true)}>Break down a goal with AI</Button>
+            </div>
           </div>
-          <StepList
-            steps={factory.steps}
-            rootSteps={factory.steps}
-            onChange={(steps) => update((f) => ({ ...f, steps }))}
-          />
+          {view === 'flow' ? (
+            factory.steps.length === 0 ? (
+              <p className="step-list__empty"><Icon name="flow" size={14} /> No steps yet. Switch to Steps and add one to see the flow.</p>
+            ) : (
+              <FlowGraph steps={factory.steps} onSelect={selectFromFlow} />
+            )
+          ) : (
+            <StepFocusContext.Provider value={focus}>
+              <StepList
+                steps={factory.steps}
+                rootSteps={factory.steps}
+                projectPath={factory.context.projectPath}
+                onChange={(next) => update((f) => ({ ...f, steps: next }))}
+              />
+            </StepFocusContext.Provider>
+          )}
         </section>
       </div>
       <BreakdownDialog
         open={breakdownOpen}
         factory={factory}
         onClose={() => setBreakdownOpen(false)}
-        onApply={(steps, mode) => update((f) => ({ ...f, steps: mode === 'replace' ? steps : [...f.steps, ...steps] }))}
+        onApply={(next, mode) => update((f) => ({ ...f, steps: mode === 'replace' ? next : [...f.steps, ...next] }))}
       />
     </div>
   )

@@ -2,6 +2,8 @@ export interface TemplateVariable {
   name: string
   description: string
   loopOnly?: boolean
+  /** Only meaningful in a step's prompt (not its system prompt), and only when the step is re-run after a rejection. */
+  retryOnly?: boolean
 }
 
 export const BASE_VARIABLES: readonly TemplateVariable[] = [
@@ -9,8 +11,14 @@ export const BASE_VARIABLES: readonly TemplateVariable[] = [
   { name: 'memory', description: 'Saved memory entries (global and for this factory)' },
   { name: 'files', description: 'The project context block (see the Context tab)' },
   { name: 'previous', description: 'Output of the previous step; in loops, of the previous body step or iteration' },
-  { name: 'iteration', description: 'Current loop iteration, starting at 1', loopOnly: true }
+  { name: 'iteration', description: 'Current loop iteration, starting at 1', loopOnly: true },
+  { name: 'diff', description: 'git diff of the project working tree (empty outside a git repository)' },
+  { name: 'feedback', description: 'The reviewer\'s reason when this step is re-run with "Reject & retry"; empty on the first attempt', retryOnly: true },
+  { name: 'rejected', description: 'The output the reviewer rejected, when this step is re-run with "Reject & retry"; empty on the first attempt', retryOnly: true }
 ]
+
+const ALWAYS_AVAILABLE = ['input', 'memory', 'files', 'previous', 'diff']
+const RETRY_VARIABLES = ['feedback', 'rejected']
 
 export interface LintContext {
   currentId: string
@@ -18,6 +26,10 @@ export interface LintContext {
   earlierStepIds: ReadonlySet<string>
   allStepIds: ReadonlySet<string>
   inLoop: boolean
+  /** Which field is being linted. Defaults to the step prompt. */
+  field?: 'prompt' | 'system'
+  /** The step has an `after` gate, so a reviewer can reject it and trigger a retry. Undefined skips that check. */
+  retryable?: boolean
 }
 
 export interface TemplateIssue {
@@ -49,7 +61,14 @@ export function lintTemplate(text: string, ctx: LintContext): TemplateIssue[] {
     const token = match[0]
     const name = match[1] ?? ''
     const start = match.index ?? 0
-    if (['input', 'memory', 'files', 'previous'].includes(name)) continue
+    if (ALWAYS_AVAILABLE.includes(name)) continue
+    if (RETRY_VARIABLES.includes(name)) {
+      if (ctx.field === 'system') report(start, token, `${token} is only set in the step prompt, so it renders empty in the system prompt.`)
+      else if (ctx.retryable === false) {
+        report(start, token, `${token} is only filled when a reviewer chooses "Reject & retry" on this step, which needs gate "After". It renders empty otherwise.`)
+      }
+      continue
+    }
     if (name === 'iteration') {
       if (!ctx.inLoop) report(start, token, '{{iteration}} is only set inside a loop and renders empty here.')
       continue

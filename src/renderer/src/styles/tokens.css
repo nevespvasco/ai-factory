@@ -43,6 +43,8 @@
 
   --code-bg: #0a0c0f;
   --diff-add: rgb(82 200 150 / 0.12);
+  --diff-del: rgb(244 127 125 / 0.13);
+  --highlight: rgb(232 176 74 / 0.32);
   --shadow: 0 12px 40px rgb(0 0 0 / 0.5), 0 2px 8px rgb(0 0 0 / 0.4);
   --scrim: rgb(4 5 7 / 0.62);
 }
@@ -77,6 +79,8 @@
 
   --code-bg: #f1f3f6;
   --diff-add: rgb(18 121 79 / 0.1);
+  --diff-del: rgb(195 47 47 / 0.1);
+  --highlight: rgb(250 204 21 / 0.45);
   --shadow: 0 12px 36px rgb(20 28 44 / 0.18), 0 2px 6px rgb(20 28 44 / 0.1);
   --scrim: rgb(20 24 32 / 0.4);
 }

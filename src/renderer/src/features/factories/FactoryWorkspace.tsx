@@ -12,6 +12,7 @@ import { useDocumentTitle } from '@/lib/hooks'
 import { navigate, type FactoryTab } from '@/lib/router'
 import { useUi } from '@/state/ui'
 import { ContextTab } from './ContextTab'
+import { ScheduleTab } from './ScheduleTab'
 import { DesignTab } from './DesignTab'
 import { deleteFactory, duplicateFactory, exportFactory } from './factoryActions'
 import { useFactoryDraft, type FactoryDraft } from './useFactoryDraft'
@@ -20,7 +21,8 @@ import './factories.css'
 const TABS: readonly TabItem<FactoryTab>[] = [
   { id: 'run', label: 'Run', icon: 'play' },
   { id: 'design', label: 'Design', icon: 'edit' },
-  { id: 'context', label: 'Context', icon: 'folder' }
+  { id: 'context', label: 'Context', icon: 'folder' },
+  { id: 'schedule', label: 'Schedule', icon: 'clock' }
 ]
 
 function SaveIndicator({ draft }: { draft: FactoryDraft }) {
@@ -114,6 +116,7 @@ export function FactoryWorkspace({ id, tab, runId }: Props) {
         {tab === 'run' ? <RunTab factory={factory} runId={runId} /> : null}
         {tab === 'design' ? <DesignTab draft={draft} /> : null}
         {tab === 'context' ? <ContextTab draft={draft} /> : null}
+        {tab === 'schedule' ? <ScheduleTab draft={draft} /> : null}
       </div>
     </div>
   )

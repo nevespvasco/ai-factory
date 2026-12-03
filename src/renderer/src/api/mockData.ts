@@ -124,6 +124,7 @@ export function seedFactories(): Factory[] {
       context,
       inputHint: feature?.inputHint ?? '',
       steps: feature?.steps ?? [],
+      budget: { maxCostUsd: 1, maxTokens: 400_000 },
       createdAt: NOW - 9 * 24 * HOUR,
       updatedAt: NOW - 2 * HOUR,
       pinned: true
@@ -147,8 +148,93 @@ export function seedFactories(): Factory[] {
       context: { include: [], exclude: [], maxBytes: 20_000, includeTree: false },
       inputHint: 'Paste the list of merged pull requests',
       steps: [step('notes', { title: 'Write release notes', kind: 'custom', prompt: 'Write friendly release notes for:\n\n{{input}}\n\nKeep it short. {{memory}}', remember: true })],
+      schedule: { enabled: true, kind: 'daily', at: '09:00', input: 'Summarise the pull requests merged yesterday into release notes.' },
       createdAt: NOW - 3 * 24 * HOUR,
       updatedAt: NOW - 3 * 24 * HOUR,
+      pinned: false
+    },
+    {
+      id: 'fac_pipeline',
+      name: 'Release pipeline (showcase)',
+      description: 'Everything at once: a retry gate, parallel checks, commands that need approval, and conditional steps.',
+      providerId: 'anthropic',
+      model: 'claude-sonnet-4-5',
+      context,
+      inputHint: 'Describe the change. Mention "failing tests" to see the fix step run.',
+      steps: [
+        step('plan', { title: 'Plan', kind: 'plan', prompt: PLAN_PROMPT }),
+        step('implement', {
+          title: 'Implement',
+          kind: 'generate',
+          prompt: `${GENERATE_PROMPT}\n\n## Reviewer feedback (set when the output is rejected and retried)\n{{feedback}}\n\n## Previously rejected output\n{{rejected}}`,
+          gate: 'after'
+        }),
+        step('checks', {
+          title: 'Parallel checks',
+          kind: 'parallel',
+          steps: [
+            step('security', { title: 'Security review', kind: 'review', prompt: 'Review for security issues.\n\n{{steps.implement.output}}' }),
+            step('coverage', { title: 'Test plan', kind: 'test', prompt: 'Propose the tests to add.\n\n{{steps.implement.output}}' }),
+            step('docscheck', { title: 'Docs impact', kind: 'document', prompt: 'List docs that need updates.\n\n{{steps.implement.output}}' })
+          ]
+        }),
+        step('tests', { title: 'Run tests', kind: 'command', command: 'npm test -- --run', allowFailure: true, timeoutSec: 120 }),
+        step('fix', {
+          title: 'Fix failing tests',
+          kind: 'refine',
+          prompt: 'The tests failed. Fix them.\n\n{{steps.tests.output}}',
+          when: { source: 'tests', op: 'contains', value: 'failed' }
+        }),
+        step('changelog', {
+          title: 'Changelog',
+          kind: 'document',
+          prompt: 'Write a changelog entry for this change.\n\n{{steps.implement.output}}',
+          when: { source: 'previous', op: 'matches', value: 'LGTM|approved' }
+        })
+      ],
+      createdAt: NOW - 2 * 24 * HOUR,
+      updatedAt: NOW - 4 * HOUR,
+      pinned: true
+    },
+    {
+      id: 'fac_testfix',
+      name: 'Test and fix loop',
+      description: 'Runs the tests, asks the model to fix what fails, and repeats until they pass. Commands are trusted.',
+      providerId: 'anthropic',
+      context,
+      inputHint: 'What should the tests prove?',
+      steps: [
+        step('loop', {
+          title: 'Test and fix',
+          kind: 'loop',
+          maxIterations: 4,
+          stopWhen: 'all tests passed',
+          steps: [
+            step('run', { title: 'Run tests', kind: 'command', command: 'npm test', allowFailure: true }),
+            step('repair', { title: 'Fix the failures', kind: 'refine', prompt: 'Fix the failing tests.\n\n{{previous}}', when: { source: 'previous', op: 'not-contains', value: 'all tests passed' } })
+          ]
+        })
+      ],
+      trustCommands: true,
+      createdAt: NOW - 1 * 24 * HOUR,
+      updatedAt: NOW - 1 * 24 * HOUR,
+      pinned: false
+    },
+    {
+      id: 'fac_budget',
+      name: 'Budget demo',
+      description: 'A tight cost budget: the run stops with "Budget exceeded" after a step or two.',
+      providerId: 'anthropic',
+      context,
+      inputHint: 'Any task',
+      steps: [
+        step('plan', { title: 'Plan', kind: 'plan', prompt: PLAN_PROMPT }),
+        step('generate', { title: 'Implement', kind: 'generate', prompt: GENERATE_PROMPT }),
+        step('docs', { title: 'Changelog', kind: 'document', prompt: DOCS_PROMPT })
+      ],
+      budget: { maxCostUsd: 0.05 },
+      createdAt: NOW - 5 * HOUR,
+      updatedAt: NOW - 5 * HOUR,
       pinned: false
     }
   ]
@@ -169,6 +255,12 @@ export function seedProviders(): ProviderView[] {
       args: [],
       promptVia: 'stdin',
       timeoutSec: 900,
+      pricing: {
+        'claude-opus-4-1': { inputPerMTok: 15, outputPerMTok: 75 },
+        'claude-sonnet-4-5': { inputPerMTok: 3, outputPerMTok: 15 },
+        'claude-haiku-4-5': { inputPerMTok: 1, outputPerMTok: 5 },
+        '*': { inputPerMTok: 3, outputPerMTok: 15 }
+      },
       builtin: true,
       hasSecret: false
     },
@@ -223,7 +315,9 @@ export function mockTree(projectPath: string): TreeNode {
       dir('tests', [file('tests/users.test.ts', 2210), file('tests/orders.test.ts', 3050)]),
       dir('docs', [file('docs/architecture.md', 5200)]),
       file('README.md', 2400),
+      file('CHANGELOG.md', 1300),
       file('package.json', 980),
+      dir('public', [file('public/logo.png', 18400)]),
       file('tsconfig.json', 420)
     ]
   }
@@ -232,3 +326,86 @@ export function mockTree(projectPath: string): TreeNode {
 export function flattenTree(node: TreeNode): TreeNode[] {
   return [node, ...(node.children ?? []).flatMap(flattenTree)]
 }
+
+
+/* -------------------------------------------------------------------------- */
+/* Project files the mock "reads" (project.readFile) and the model "rewrites"  */
+/* -------------------------------------------------------------------------- */
+
+const INDEX_TS = [
+  "import { createServer } from 'node:http'",
+  "import { logger } from './lib/logger'",
+  "import { db } from './lib/db'",
+  "import { users } from './routes/users'",
+  "import { orders } from './routes/orders'",
+  "import { health } from './routes/health'",
+  '',
+  'const PORT = Number(process.env.PORT ?? 3000)',
+  '',
+  'export interface Request {',
+  '  method: string',
+  '  url: string',
+  '  ip: string',
+  '}',
+  '',
+  'export interface Response {',
+  '  status: number',
+  '  data?: unknown',
+  '  error?: string',
+  '}',
+  '',
+  'const routes = [users, orders, health]',
+  '',
+  'export function handle(request: Request): Response {',
+  '  const route = routes.find((r) => r.match(request))',
+  "  if (!route) return { status: 404, error: 'Not found' }",
+  '  try {',
+  '    return route.handle(request)',
+  '  } catch (error) {',
+  "    logger.error('request failed', error)",
+  "    return { status: 500, error: 'Internal error' }",
+  '  }',
+  '}',
+  '',
+  'export function start(): void {',
+  '  const server = createServer((req, res) => {',
+  "    const result = handle({ method: req.method ?? 'GET', url: req.url ?? '/', ip: req.socket.remoteAddress ?? '' })",
+  '    res.statusCode = result.status',
+  "    res.setHeader('content-type', 'application/json')",
+  '    res.end(JSON.stringify(result))',
+  '  })',
+  '  server.listen(PORT, () => logger.info(`listening on ${PORT}`))',
+  '  void db',
+  '}',
+  '',
+  "if (process.env.NODE_ENV !== 'test') start()"
+]
+
+/** `src/index.ts` as it exists in the mock project. */
+export function mockExistingIndex(): string {
+  return `${INDEX_TS.join('\n')}\n`
+}
+
+/** What the mock model proposes for `src/index.ts`: the existing file with a rate limiter wired in (three small hunks). */
+export function mockProposedIndex(moduleName: string): string {
+  const lines = [...INDEX_TS]
+  const after = (needle: string, ...added: string[]): void => {
+    const i = lines.findIndex((l) => l === needle)
+    if (i !== -1) lines.splice(i + 1, 0, ...added)
+  }
+  after("import { health } from './routes/health'", `import { create } from './lib/${moduleName}'`)
+  after('const PORT = Number(process.env.PORT ?? 3000)', '', 'const allow = create({ limit: 100, windowMs: 60_000 })')
+  after("  if (!route) return { status: 404, error: 'Not found' }", "  if (!allow(request.ip)) return { status: 429, error: 'Too many requests' }")
+  return `${lines.join('\n')}\n`
+}
+
+/** Plausible contents for any other file in the mock tree. */
+export function mockFileContent(file: string): string {
+  if (file === 'src/index.ts') return mockExistingIndex()
+  if (file.endsWith('.md')) return `# ${file}\n\nThis file is part of the mock project.\n\n- It exists so diffs have something to compare against.\n`
+  if (file.endsWith('.json')) return '{\n  "name": "acme-api",\n  "version": "1.0.0"\n}\n'
+  return `// ${file}\nexport const placeholder = true\n`
+}
+
+/** A file in the mock tree that `readFile` reports as binary. */
+export const MOCK_BINARY_FILES = new Set(['public/logo.png'])

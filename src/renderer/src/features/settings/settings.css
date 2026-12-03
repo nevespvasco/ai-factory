@@ -158,3 +158,107 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ---------- Pricing table ---------- */
+.pricing {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+.pricing th:nth-child(2),
+.pricing th:nth-child(3) {
+  width: 4.75rem;
+}
+.pricing th:last-child {
+  width: 1.75rem;
+}
+.pricing .input {
+  width: 100%;
+  min-width: 0;
+}
+.pricing th {
+  padding: 0 0.5rem 0.25rem 0;
+  text-align: left;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+.pricing td {
+  padding: 0.25rem 0.5rem 0.25rem 0;
+  vertical-align: top;
+}
+.pricing td:last-child {
+  padding-right: 0;
+}
+.pricing .field__error {
+  margin-top: 0.125rem;
+}
+
+/* ---------- Setup checklist ---------- */
+.setup__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+.setup__list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.check {
+  display: flex;
+  gap: 0.75rem;
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--border);
+}
+.check:first-child {
+  border-top: 0;
+}
+.check__icon {
+  flex: none;
+  margin-top: 0.125rem;
+}
+.check--ok .check__icon {
+  color: var(--success);
+}
+.check--warn .check__icon {
+  color: var(--warning);
+}
+.check--fail .check__icon {
+  color: var(--error);
+}
+.check__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
+  min-width: 0;
+}
+.check__title {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.check__detail {
+  margin: 0;
+  color: var(--text-muted);
+}
+.check__fix {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.375rem;
+  margin: 0;
+}
+.check__fix > svg {
+  flex: none;
+  margin-top: 0.25rem;
+  color: var(--accent);
+}

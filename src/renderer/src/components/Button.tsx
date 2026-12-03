@@ -44,7 +44,7 @@ interface IconButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 
   size?: 'sm' | 'md'
   variant?: 'ghost' | 'secondary' | 'danger'
   active?: boolean
-  tooltipSide?: 'top' | 'bottom'
+  tooltipSide?: 'top' | 'bottom' | 'right'
 }
 
 export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(function IconButton(

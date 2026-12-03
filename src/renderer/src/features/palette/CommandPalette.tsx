@@ -3,7 +3,7 @@ import { api } from '@/api'
 import { Icon } from '@/components/Icon'
 import { Kbd } from '@/components/Kbd'
 import { Modal } from '@/components/Modal'
-import { excerpt, formatRelative } from '@/lib/format'
+import { excerpt, formatCost, formatRelative } from '@/lib/format'
 import { navigate } from '@/lib/router'
 import { useCatalog } from '@/state/catalog'
 import { useUi } from '@/state/ui'
@@ -41,7 +41,7 @@ export function CommandPalette() {
             title: `${run.factoryName}: ${excerpt(run.input, 60) || 'Untitled task'}`,
             group: 'Runs' as const,
             icon: run.status === 'failed' ? 'errorCircle' : run.status === 'succeeded' ? 'checkCircle' : 'clock',
-            detail: formatRelative(run.startedAt),
+            detail: [formatRelative(run.startedAt), formatCost(run.usage)].filter(Boolean).join(' · '),
             run: () => navigate({ page: 'history', runId: run.id })
           }))
         )

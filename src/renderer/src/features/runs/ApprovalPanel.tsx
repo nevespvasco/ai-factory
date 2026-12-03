@@ -5,67 +5,119 @@ import { Button } from '@/components/Button'
 import { Icon } from '@/components/Icon'
 import { errorMessage } from '@/lib/errors'
 import type { ApprovalGate } from '@/lib/runReducer'
+import { MAX_STEP_RETRIES, retryLabel } from '@/lib/runs'
+import { confirm } from '@/state/confirm'
 import { toast } from '@/state/toasts'
 
 interface Props {
   runId: string
   step: StepRun
   gate: ApprovalGate
+  /** Working directory of command steps (the factory's project folder). */
+  projectPath?: string
 }
 
+type Busy = 'approve' | 'reject' | 'retry'
+
 /** Inline human-in-the-loop controls for a step waiting on a gate. */
-export function ApprovalPanel({ runId, step, gate }: Props) {
+export function ApprovalPanel({ runId, step, gate, projectPath }: Props) {
   const [edited, setEdited] = useState(step.output)
   const [reason, setReason] = useState('')
   const [rejecting, setRejecting] = useState(false)
-  const [busy, setBusy] = useState<'approve' | 'reject'>()
+  const [busy, setBusy] = useState<Busy>()
+  const isCommand = step.kind === 'command' && gate === 'before'
   const changed = gate === 'after' && edited !== step.output
+  const retries = step.retries ?? 0
+  const retriesLeft = MAX_STEP_RETRIES - retries
 
-  const resolve = async (action: 'approve' | 'reject'): Promise<void> => {
-    setBusy(action)
+  const send = async (kind: Busy, decision: Parameters<typeof api.runs.resolveApproval>[2]): Promise<void> => {
+    setBusy(kind)
     try {
-      await api.runs.resolveApproval(
-        runId,
-        step.path,
-        action === 'approve'
-          ? { action, ...(changed ? { editedOutput: edited } : {}) }
-          : { action, ...(reason.trim() ? { reason: reason.trim() } : {}) }
-      )
+      await api.runs.resolveApproval(runId, step.path, decision)
     } catch (error) {
-      toast.error(`Could not ${action}`, errorMessage(error))
+      toast.error(`Could not ${kind === 'retry' ? 'reject and retry' : kind}`, errorMessage(error))
       setBusy(undefined)
     }
   }
 
+  const approve = (): Promise<void> => send('approve', { action: 'approve', ...(changed ? { editedOutput: edited } : {}) })
+  const reject = (): Promise<void> => send('reject', { action: 'reject', ...(reason.trim() ? { reason: reason.trim() } : {}) })
+  const retry = (): Promise<void> => send('retry', { action: 'reject', retry: true, ...(reason.trim() ? { reason: reason.trim() } : {}) })
+
+  const stopRun = async (): Promise<void> => {
+    const ok = await confirm({
+      title: 'Stop the run?',
+      message: 'Rejecting cancels this run and records your reason in the audit trail. To give the step another attempt, use "Reject & retry" instead.',
+      confirmLabel: 'Reject and stop',
+      danger: true
+    })
+    if (ok) await reject()
+  }
+
   return (
-    <section className="approval" aria-label="Approval required">
+    <section className="approval" aria-label={isCommand ? 'Approve command' : 'Approval required'}>
       <div className="approval__head">
-        <Icon name="pause" size={16} />
-        <strong>{gate === 'before' ? 'Step will run with this prompt' : 'Review and edit the output'}</strong>
+        <Icon name={isCommand ? 'terminal' : 'pause'} size={16} />
+        <strong>{isCommand ? 'This step runs a shell command' : gate === 'before' ? 'Step will run with this prompt' : 'Review and edit the output'}</strong>
         <span className="muted">
-          {gate === 'before' ? 'Approve to call the model, or reject to stop the run.' : 'Your edits replace the output passed to the next step.'}
+          {isCommand
+            ? 'Nothing runs until you approve. Reject stops the run.'
+            : gate === 'before'
+              ? 'Approve to call the model, or reject to stop the run.'
+              : 'Your edits replace the output passed to the next step.'}
         </span>
       </div>
 
-      {gate === 'before' ? (
+      {isCommand ? (
+        <dl className="approval__command">
+          <div>
+            <dt>Command</dt>
+            <dd><pre className="approval__command-text" tabIndex={0} aria-label="Command to run"><span aria-hidden="true">$ </span>{step.command || '(empty command)'}</pre></dd>
+          </div>
+          <div>
+            <dt>Working directory</dt>
+            <dd>
+              {projectPath ? <code>{projectPath}</code> : <span className="approval__missing">No project folder is set, so this command cannot run.</span>}
+            </dd>
+          </div>
+          <p className="faint">Run with <code>sh -c</code>. It is not templated: model output can never change this text.</p>
+        </dl>
+      ) : gate === 'before' ? (
         <pre className="approval__prompt" tabIndex={0} aria-label="Rendered prompt">{step.prompt ?? '(prompt not available)'}</pre>
       ) : (
-        <textarea
-          className="input input--mono approval__edit"
-          aria-label="Step output"
-          rows={12}
-          value={edited}
-          onChange={(e) => setEdited(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-              e.preventDefault()
-              void resolve('approve')
-            }
-          }}
-        />
+        <>
+          <textarea
+            className="input input--mono approval__edit"
+            aria-label="Step output"
+            rows={12}
+            value={edited}
+            onChange={(e) => setEdited(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault()
+                void approve()
+              }
+            }}
+          />
+          <div className="field">
+            <label className="field__label" htmlFor={`feedback-${step.path}`}>Feedback for a retry</label>
+            <textarea
+              id={`feedback-${step.path}`}
+              className="input approval__feedback"
+              rows={3}
+              value={reason}
+              placeholder="What should be different? The step re-runs with this as {{feedback}} and the rejected output as {{rejected}}."
+              onChange={(e) => setReason(e.target.value)}
+            />
+            <p className="field__hint">
+              {retries > 0 ? `${retryLabel(retries)} so far. ` : ''}
+              {retriesLeft > 0 ? `${retriesLeft} retr${retriesLeft === 1 ? 'y' : 'ies'} left for this step.` : 'No retries left for this step; rejecting now stops the run.'}
+            </p>
+          </div>
+        </>
       )}
 
-      {rejecting ? (
+      {gate === 'before' && rejecting ? (
         <input
           className="input"
           aria-label="Reason for rejecting (optional)"
@@ -74,7 +126,7 @@ export function ApprovalPanel({ runId, step, gate }: Props) {
           autoFocus
           onChange={(e) => setReason(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') void resolve('reject')
+            if (e.key === 'Enter') void reject()
             else if (e.key === 'Escape') {
               e.stopPropagation()
               setRejecting(false)
@@ -86,16 +138,41 @@ export function ApprovalPanel({ runId, step, gate }: Props) {
       <div className="approval__actions">
         {changed ? <span className="faint">Output edited</span> : null}
         <span className="spacer" />
-        {rejecting ? (
+        {gate === 'after' ? (
+          <>
+            <Button variant="danger" icon="x" loading={busy === 'reject'} disabled={busy !== undefined && busy !== 'reject'} onClick={() => void stopRun()} title="Stops the run">
+              Reject
+            </Button>
+            <Button
+              icon="refresh"
+              loading={busy === 'retry'}
+              disabled={(busy !== undefined && busy !== 'retry') || retriesLeft <= 0}
+              onClick={() => void retry()}
+              title={retriesLeft <= 0 ? 'Retry limit reached' : 'Re-run this step with your feedback'}
+            >
+              Reject &amp; retry
+            </Button>
+            <Button variant="primary" icon="check" loading={busy === 'approve'} disabled={busy !== undefined && busy !== 'approve'} onClick={() => void approve()}>
+              {changed ? 'Approve edited output' : 'Approve'}
+            </Button>
+          </>
+        ) : rejecting ? (
           <>
             <Button variant="ghost" onClick={() => setRejecting(false)} disabled={busy !== undefined}>Back</Button>
-            <Button variant="danger" icon="x" loading={busy === 'reject'} disabled={busy === 'approve'} onClick={() => void resolve('reject')}>Confirm reject</Button>
+            <Button variant="danger" icon="x" loading={busy === 'reject'} disabled={busy === 'approve'} onClick={() => void reject()}>Confirm reject</Button>
           </>
         ) : (
           <>
             <Button variant="danger" icon="x" disabled={busy !== undefined} onClick={() => setRejecting(true)}>Reject…</Button>
-            <Button variant="primary" icon="check" loading={busy === 'approve'} disabled={busy === 'reject'} onClick={() => void resolve('approve')}>
-              {gate === 'before' ? 'Approve & run' : changed ? 'Approve edited output' : 'Approve'}
+            <Button
+              variant="primary"
+              className={isCommand ? 'approval__run-command' : undefined}
+              icon={isCommand ? 'terminal' : 'check'}
+              loading={busy === 'approve'}
+              disabled={busy === 'reject' || (isCommand && !projectPath)}
+              onClick={() => void approve()}
+            >
+              {isCommand ? 'Run command' : 'Approve & run'}
             </Button>
           </>
         )}

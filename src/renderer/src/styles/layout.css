@@ -85,6 +85,12 @@
   border-radius: var(--radius);
   text-align: left;
 }
+.sidebar > .tooltip-host {
+  display: flex;
+}
+.sidebar > .tooltip-host > .sidebar__search {
+  flex: 1;
+}
 .sidebar__search:hover {
   border-color: var(--border-strong);
   color: var(--text);
@@ -212,12 +218,6 @@
   padding: 0 0.1875rem;
   font-size: 0.625rem;
   line-height: 0.875rem;
-}
-.sidebar--collapsed .sidebar__nav .tooltip {
-  left: calc(100% + 6px);
-  top: 50%;
-  bottom: auto;
-  transform: translateY(-50%);
 }
 
 /* ---------- Page scaffolding ---------- */

@@ -7,6 +7,7 @@ import { formatBytes } from '@/lib/format'
 import { toast } from '@/state/toasts'
 import { ContextInspector } from './ContextInspector'
 import { FileTree } from './FileTree'
+import { GitPanel } from './GitPanel'
 import { PatternList } from './PatternList'
 import type { FactoryDraft } from './useFactoryDraft'
 
@@ -54,6 +55,8 @@ export function ContextTab({ draft }: { draft: FactoryDraft }) {
               ) : null}
             </div>
           </section>
+
+          {projectPath ? <GitPanel projectPath={projectPath} /> : null}
 
           <section className="card" aria-labelledby="rules-heading">
             <h2 id="rules-heading" className="design__heading">What goes into <code>{'{{files}}'}</code></h2>

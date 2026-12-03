@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react'
 import type { RunStatus, RunSummary } from '@shared/domain'
 import { api } from '@/api'
-import { StatusIcon, StatusPill } from '@/components/Badge'
+import { Badge, StatusIcon, StatusPill } from '@/components/Badge'
 import { Button } from '@/components/Button'
+import { CostLabel } from '@/components/CostLabel'
 import { EmptyState, ErrorState } from '@/components/EmptyState'
 import { Select } from '@/components/Fields'
 import { Icon } from '@/components/Icon'
@@ -13,22 +14,50 @@ import { SkeletonBlock } from '@/components/Skeleton'
 import { Tabs, tabPanelProps } from '@/components/Tabs'
 import { errorMessage } from '@/lib/errors'
 import { excerpt, formatCount, formatDuration, formatRelative } from '@/lib/format'
+import { highlightSegments } from '@/lib/highlight'
 import { useAsync, useDebounced, useDocumentTitle } from '@/lib/hooks'
 import { navigate } from '@/lib/router'
-import { RUN_STATUS_LABEL } from '@/lib/runs'
+import { RUN_STATUS_LABEL, triggerBadge } from '@/lib/runs'
 import { RunConsole } from '@/features/runs/RunConsole'
 import { useCatalog } from '@/state/catalog'
 import { confirm } from '@/state/confirm'
 import { useRuns } from '@/state/runs'
 import { toast } from '@/state/toasts'
 import { AuditTrail } from './AuditTrail'
+import { useRunSearch } from './useRunSearch'
 import './history.css'
 
 type DetailTab = 'run' | 'audit'
 
 const STATUSES: RunStatus[] = ['running', 'awaiting-approval', 'succeeded', 'failed', 'cancelled']
 
-function RunDetail({ runId, onDeleted }: { runId: string; onDeleted(): void }) {
+/** Snippet with the matching words marked. */
+function Snippet({ text, query }: { text: string; query: string }) {
+  return (
+    <span className="hit__snippet">
+      {highlightSegments(text, query).map((segment, i) => (segment.match ? <mark key={i}>{segment.text}</mark> : <span key={i}>{segment.text}</span>))}
+    </span>
+  )
+}
+
+function RunMeta({ row }: { row: RunSummary }) {
+  const trigger = triggerBadge(row.trigger)
+  if (!trigger && row.models.length === 0 && row.usage.costUsd === undefined) return null
+  const [first, ...rest] = row.models
+  return (
+    <span className="history__meta">
+      {trigger ? <Badge tone="info" icon={trigger.icon}>{trigger.label}</Badge> : null}
+      {first ? (
+        <span className="history__models truncate" title={row.models.join('\n')}>
+          <Icon name="sparkles" size={12} /> {first}{rest.length > 0 ? ` +${rest.length}` : ''}
+        </span>
+      ) : null}
+      {row.usage.costUsd !== undefined ? <span className="history__meta-cost"><CostLabel usage={row.usage} focusable={false} /></span> : null}
+    </span>
+  )
+}
+
+function RunDetail({ runId, step, onDeleted }: { runId: string; step?: string; onDeleted(): void }) {
   const [tab, setTab] = useState<DetailTab>('run')
   const status = useRuns((s) => s.live[runId]?.run.status ?? 'unknown')
 
@@ -64,26 +93,28 @@ function RunDetail({ runId, onDeleted }: { runId: string; onDeleted(): void }) {
         <Button variant="ghost" icon="trash" onClick={() => void remove()}>Delete</Button>
       </div>
       <div className="history__detail-body" {...tabPanelProps('history', tab)}>
-        {tab === 'run' ? <RunConsole key={runId} runId={runId} origin="history" /> : <AuditTrail runId={runId} refreshKey={status} />}
+        {tab === 'run' ? <RunConsole key={runId} runId={runId} origin="history" focusPath={step} /> : <AuditTrail runId={runId} refreshKey={status} />}
       </div>
     </div>
   )
 }
 
-export function HistoryPage({ runId }: { runId?: string }) {
+export function HistoryPage({ runId, step }: { runId?: string; step?: string }) {
   useDocumentTitle('History · AI Factory')
   const factories = useCatalog((s) => s.factories.data)
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<RunStatus | ''>('')
   const [factoryId, setFactoryId] = useState('')
   const debounced = useDebounced(query, 250)
+  const search = useRunSearch(query)
   const finished = useRuns((s) => s.finishedTick)
   const started = useRuns((s) => s.startedTick)
   const live = useRuns((s) => s.live)
 
   const { data, error, loading, reload } = useAsync(
-    () => api.runs.list({ query: debounced || undefined, status: status || undefined, factoryId: factoryId || undefined, limit: 200 }),
-    [debounced, status, factoryId, finished, started]
+    // From two characters the full-text search takes over; a single character still filters the list by name.
+    () => api.runs.list({ query: search.active ? undefined : debounced || undefined, status: status || undefined, factoryId: factoryId || undefined, limit: 200 }),
+    [search.active ? '' : debounced, status, factoryId, finished, started]
   )
 
   const rows = useMemo<RunSummary[]>(
@@ -95,6 +126,13 @@ export function HistoryPage({ runId }: { runId?: string }) {
     [data, live]
   )
   const filtered = query !== '' || status !== '' || factoryId !== ''
+  const hits = useMemo(
+    () =>
+      search.state.status === 'ready'
+        ? search.state.hits.filter((h) => (!status || (live[h.run.id]?.run.status ?? h.run.status) === status) && (!factoryId || h.run.factoryId === factoryId))
+        : [],
+    [search.state, status, factoryId, live]
+  )
 
   return (
     <div className={`page page--fill history${runId ? ' history--detail' : ''}`}>
@@ -109,7 +147,7 @@ export function HistoryPage({ runId }: { runId?: string }) {
                 type="search"
                 data-search-input
                 aria-label="Search runs"
-                placeholder="Search tasks and factories"
+                placeholder="Search tasks, prompts and output"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={(e) => {
@@ -131,7 +169,48 @@ export function HistoryPage({ runId }: { runId?: string }) {
             </Select>
           </div>
 
-          {error ? (
+          {search.active ? (
+            <section className="history__hits" aria-label="Search results" aria-busy={search.state.status === 'loading'}>
+              {search.state.status === 'loading' || search.state.status === 'idle' ? (
+                <SkeletonBlock rows={6} label="Searching runs" />
+              ) : search.state.status === 'error' ? (
+                <ErrorState title="Search failed" message={search.state.message} onRetry={search.retry} compact />
+              ) : hits.length === 0 ? (
+                <EmptyState compact icon="search" title={`No matches for “${search.term}”`} description="Search covers each run's task, rendered prompts and outputs. Try fewer or different words, or clear the filters.">
+                  <Button onClick={() => { setQuery(''); setStatus(''); setFactoryId('') }}>Clear search</Button>
+                </EmptyState>
+              ) : (
+                <>
+                  <p className="muted history__hits-count" role="status">{hits.length} {hits.length === 1 ? 'match' : 'matches'} for “{search.term}”</p>
+                  <ul className="history__hit-list">
+                    {hits.map((hit, index) => {
+                      const row = live[hit.run.id]?.run.status ?? hit.run.status
+                      const selected = hit.run.id === runId && (step ?? 'input') === hit.where
+                      return (
+                        <li key={`${hit.run.id}:${hit.where}:${index}`} className={`hit${selected ? ' is-selected' : ''}`}>
+                          <Link
+                            to={{ page: 'history', runId: hit.run.id, step: hit.where }}
+                            className="hit__link"
+                            data-nav-item
+                            aria-current={selected ? 'true' : undefined}
+                          >
+                            <span className="hit__head">
+                              <StatusIcon status={row} />
+                              <span className="hit__factory truncate">{hit.run.factoryName}</span>
+                              <span className="spacer" />
+                              <span className="faint">{formatRelative(hit.run.startedAt)}</span>
+                              <Badge tone={hit.where === 'input' ? 'accent' : 'neutral'}>{hit.title}</Badge>
+                            </span>
+                            <Snippet text={hit.snippet} query={search.term} />
+                          </Link>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </>
+              )}
+            </section>
+          ) : error ? (
             <ErrorState title="Could not load history" message={error} onRetry={reload} />
           ) : loading && !data ? (
             <SkeletonBlock rows={8} label="Loading runs" />
@@ -180,12 +259,14 @@ export function HistoryPage({ runId }: { runId?: string }) {
                             {row.factoryName}
                           </Link>
                           <span className="history__task truncate">{excerpt(row.input, 80) || 'Empty task'}</span>
+                          <RunMeta row={row} />
                         </div>
                       </td>
                       <td className="history__col-status"><StatusPill status={row.status} /></td>
                       <td className="history__col-meta mono">
                         {formatDuration((row.finishedAt ?? Date.now()) - row.startedAt)}
                         <span className="faint"> · {formatCount(row.usage.inputTokens + row.usage.outputTokens)} tok</span>
+                        {row.usage.costUsd !== undefined ? <span className="history__cost"> · <CostLabel usage={row.usage} focusable={false} /></span> : null}
                       </td>
                       <td className="history__col-when faint">{formatRelative(row.startedAt)}</td>
                     </tr>
@@ -198,7 +279,7 @@ export function HistoryPage({ runId }: { runId?: string }) {
 
         <section className="history__pane" aria-label="Run details">
           {runId ? (
-            <RunDetail key={runId} runId={runId} onDeleted={() => { reload(); navigate({ page: 'history' }) }} />
+            <RunDetail key={runId} runId={runId} step={step} onDeleted={() => { reload(); navigate({ page: 'history' }) }} />
           ) : (
             <EmptyState icon="history" title="Select a run" description="Pick a run on the left to see its steps, output and audit trail. Use j and k to move, Enter to open." />
           )}

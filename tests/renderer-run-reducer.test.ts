@@ -103,6 +103,39 @@ describe('reduceRunEvent', () => {
     expect(resumed?.run.stepRuns[0]?.status).toBe('running')
   })
 
+  it('"Reject & retry" re-runs the step: output is dropped, the retry counter rises and the gate closes', () => {
+    const waiting = fold([
+      event({ type: 'run.started', run }),
+      event({ type: 'approval.requested', path: 'plan', gate: 'after', step: step({ path: 'plan', output: 'first draft' }) })
+    ])
+    expect(waiting?.run.stepRuns[0]).toMatchObject({ status: 'awaiting-approval', output: 'first draft' })
+    const retried = reduceRunEvent(waiting, event({ type: 'approval.resolved', path: 'plan', action: 'reject', edited: false, reason: 'too vague', retry: true }))
+    expect(retried?.gates).toEqual({})
+    expect(retried?.run.status).toBe('running')
+    expect(retried?.run.stepRuns[0]).toMatchObject({ status: 'running', output: '', retries: 1 })
+
+    // A second rejection keeps counting; the engine's own step.started then wins.
+    const again = reduceRunEvent(
+      reduceRunEvent(retried, event({ type: 'approval.requested', path: 'plan', gate: 'after', step: step({ path: 'plan', output: 'second', retries: 1 }) })),
+      event({ type: 'approval.resolved', path: 'plan', action: 'reject', edited: false, retry: true })
+    )
+    expect(again?.run.stepRuns[0]?.retries).toBe(2)
+    const restarted = reduceRunEvent(again, event({ type: 'step.started', step: step({ path: 'plan', retries: 2 }) }))
+    expect(restarted?.run.stepRuns[0]).toMatchObject({ retries: 2, output: '' })
+  })
+
+  it('a plain reject does not touch the retry counter, and git.committed changes nothing', () => {
+    const waiting = fold([
+      event({ type: 'run.started', run }),
+      event({ type: 'approval.requested', path: 'plan', gate: 'after', step: step({ path: 'plan', output: 'draft' }) })
+    ])
+    const rejected = reduceRunEvent(waiting, event({ type: 'approval.resolved', path: 'plan', action: 'reject', edited: false, reason: 'no' }))
+    expect(rejected?.run.stepRuns[0]?.retries).toBeUndefined()
+    expect(rejected?.run.stepRuns[0]?.output).toBe('draft')
+    const committed = event({ type: 'git.committed', sha: 'abc1234', files: ['a.ts'], message: 'm' })
+    expect(reduceRunEvent(rejected, committed)).toBe(rejected)
+  })
+
   it('creates a placeholder for deltas that arrive before their step, and ignores events for unknown runs', () => {
     const live = fold([event({ type: 'run.started', run }), event({ type: 'step.delta', path: 'loop#2/review', text: 'late' })])
     expect(live?.run.stepRuns[0]).toMatchObject({ path: 'loop#2/review', iteration: 2, output: 'late' })
@@ -152,6 +185,23 @@ describe('buildTimeline', () => {
 })
 
 describe('totalUsage', () => {
+  it('sums step costs while running and leaves cost undefined when no step was priced', () => {
+    const priced = fold([
+      event({ type: 'run.started', run }),
+      event({ type: 'step.finished', step: step({ path: 'plan', usage: { inputTokens: 1, outputTokens: 1, costUsd: 0.25 } }) }),
+      event({ type: 'step.finished', step: step({ path: 'docs', usage: { inputTokens: 1, outputTokens: 1 } }) }),
+      event({ type: 'step.finished', step: step({ path: 'x', usage: { inputTokens: 1, outputTokens: 1, costUsd: 0.5 } }) })
+    ])
+    expect(totalUsage(priced!.run)).toEqual({ inputTokens: 3, outputTokens: 3, costUsd: 0.75 })
+    const unpriced = fold([event({ type: 'run.started', run }), event({ type: 'step.finished', step: step({ path: 'plan', usage: { inputTokens: 1, outputTokens: 1 } }) })])
+    expect(totalUsage(unpriced!.run).costUsd).toBeUndefined()
+  })
+
+  it('keeps the engine total (with cost) once it exists', () => {
+    const live = fold([event({ type: 'run.started', run }), event({ type: 'run.finished', status: 'succeeded', usage: { inputTokens: 10, outputTokens: 5, costUsd: 0.42 } })])
+    expect(totalUsage(live!.run).costUsd).toBe(0.42)
+  })
+
   it('falls back to the sum of step usage while the run is in flight', () => {
     const live = fold([
       event({ type: 'run.started', run }),

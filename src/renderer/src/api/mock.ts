@@ -6,21 +6,32 @@ import {
   SCHEMA_VERSION,
   SettingsSchema,
   newId,
+  priceFor,
   type AppInfo,
+  type DoctorCheck,
   type Factory,
+  type FileContent,
+  type GitStatus,
   type MemoryEntry,
   type ProviderView,
   type RunEvent,
+  type ScheduleInfo,
   type Settings,
   type Step
 } from '@shared/domain'
-import { flattenTree, MOCK_PROJECT_PATH, MOCK_TEMPLATES, mockTree, seedFactories, seedMemory, seedProviders } from './mockData'
+import { nextRunTime } from '../lib/schedule'
+import { flattenTree, MOCK_BINARY_FILES, MOCK_PROJECT_PATH, MOCK_TEMPLATES, mockFileContent, mockTree, seedFactories, seedMemory, seedProviders } from './mockData'
 import { MockRunEngine } from './mockRunner'
 
 /**
  * Complete in-memory implementation of `FactoryApi`. Everything resets on reload. Behaviours worth knowing:
- * a task containing the word "fail" makes the generate step fail, and `?secret=basic-text|unavailable`
- * in the URL changes the reported secret backend.
+ *  - a task containing the word "fail" makes the first generate step fail (then "Resume" works);
+ *    "failing tests" makes `npm test` fail once
+ *  - `?secret=basic-text|unavailable` changes the reported secret backend (and the setup checklist)
+ *  - `?git=none` makes the project folder "not a git repository"
+ *  - a commit message containing "hook-fail" simulates a failing pre-commit hook
+ *  - branch names are validated like `git check-ref-format`
+ *  - seeded factories show off command steps, parallel groups, conditions, retry gates, budgets and a schedule
  */
 
 const LATENCY_MS = 90
@@ -51,6 +62,29 @@ function pickTextFile(): Promise<string | null> {
   })
 }
 
+const MOCK_GIT_CHANGES = [
+  { path: 'src/routes/orders.ts', code: ' M' },
+  { path: 'docs/architecture.md', code: ' M' },
+  { path: 'notes/todo.md', code: '??' }
+]
+
+function randomSha(): string {
+  return Array.from({ length: 7 }, () => Math.floor(Math.random() * 16).toString(16)).join('')
+}
+
+/** Mirrors the messages `git check-ref-format` style validation would give. */
+function validateBranchName(name: string, existing: ReadonlySet<string>): string | undefined {
+  if (name === '') return 'A branch name is required.'
+  if (/\s/.test(name)) return 'Branch names cannot contain spaces.'
+  if (name.startsWith('-')) return 'Branch names cannot start with a dash.'
+  if (name.includes('..')) return 'Branch names cannot contain "..".'
+  if (/[~^:?*[\\]/.test(name)) return 'Branch names cannot contain ~ ^ : ? * [ or \\.'
+  if (name.startsWith('/') || name.endsWith('/') || name.includes('//')) return 'Branch names cannot start or end with "/" or contain "//".'
+  if (name.endsWith('.') || name.endsWith('.lock')) return 'Branch names cannot end with "." or ".lock".'
+  if (existing.has(name)) return `A branch named "${name}" already exists.`
+  return undefined
+}
+
 function secretBackend(): AppInfo['secretBackend'] {
   const requested = new URLSearchParams(window.location.search).get('secret')
   return requested === 'basic-text' || requested === 'unavailable' ? requested : 'os-keychain'
@@ -66,6 +100,9 @@ export function createMockApi(): FactoryApi {
   const memory = new Map<string, MemoryEntry>(seedMemory().map((m) => [m.id, m]))
   let settings: Settings = SettingsSchema.parse({ defaultProviderId: 'anthropic' })
   const appliedFiles = new Set<string>()
+  const fileContents = new Map<string, string>()
+  const gitDisabled = new URLSearchParams(window.location.search).get('git') === 'none'
+  const git = { branch: 'main', head: '3f9a2c1', branches: new Set(['main', 'develop']), changes: MOCK_GIT_CHANGES.map((c) => ({ ...c })) }
 
   const treeFiles = (): string[] =>
     flattenTree(mockTree(MOCK_PROJECT_PATH))
@@ -81,17 +118,21 @@ export function createMockApi(): FactoryApi {
         .map((m) => `- ${m.title}: ${m.text}`)
         .join('\n'),
     projectFiles: treeFiles,
-    fileExists: (file) => appliedFiles.has(file) || treeFiles().includes(file)
+    fileExists: (file) => appliedFiles.has(file) || treeFiles().includes(file),
+    providerDefaultModel: (id) => (id ? providers.get(id)?.defaultModel || undefined : undefined),
+    price: (id, model) => priceFor(id ? providers.get(id)?.pricing : undefined, model)
   })
 
   const listeners = new Set<(event: RunEvent) => void>()
   engine.onEvent((event) => listeners.forEach((l) => l(event)))
 
-  // Two finished runs so History is populated on first load.
+  // A few finished runs so History is populated on first load: a success, a failure (to try Resume) and a scheduled run.
   const first = factories.get('fac_feature')
   const second = factories.get('fac_bug')
+  const third = factories.get('fac_notes')
   if (first) engine.start(first, 'Add rate limiting to the public API', { fast: { startedAt: Date.now() - 5 * 3_600_000 } })
   if (second) engine.start(second, 'Orders endpoint fails with 500 when the cart is empty. This is a failure we see weekly.', { fast: { startedAt: Date.now() - 26 * 3_600_000 } })
+  if (third) engine.start(third, third.schedule?.input ?? 'Summarise merged pull requests', { trigger: 'schedule', fast: { startedAt: Date.now() - 15 * 3_600_000 } })
 
   const requireFactory = (id: string): Factory => {
     const factory = factories.get(id)
@@ -117,7 +158,17 @@ export function createMockApi(): FactoryApi {
     if (!parsed.success) throw new Error(`This is not a valid AI Factory workflow: ${parsed.error.issues[0]?.message ?? 'unknown format'}`)
     const now = Date.now()
     const { projectPath: _dropped, ...context } = parsed.data.context
-    return store({ ...parsed.data, id: newId('factory'), context, createdAt: now, updatedAt: now, pinned: false })
+    // Like the real importer: a freshly imported factory never trusts commands and never runs on a schedule.
+    const { trustCommands: _trust, schedule, ...rest } = parsed.data
+    return store({
+      ...rest,
+      ...(schedule ? { schedule: { ...schedule, enabled: false } } : {}),
+      id: newId('factory'),
+      context,
+      createdAt: now,
+      updatedAt: now,
+      pinned: false
+    })
   }
 
   const viewProvider = (id: string): ProviderView => {
@@ -126,9 +177,47 @@ export function createMockApi(): FactoryApi {
     return provider
   }
 
+  const doctor = (): DoctorCheck[] => {
+    const usable = [...providers.values()].filter((p) => p.enabled && (p.kind === 'cli' ? !!p.command?.trim() : !p.requiresKey || p.hasSecret))
+    const cli = providers.get('claude-cli')
+    const backend = secretBackend()
+    return [
+      usable.length > 0
+        ? { id: 'providers', label: 'AI providers', status: 'ok', detail: `${usable.length} ready: ${usable.map((p) => p.name).join(', ')}.` }
+        : {
+            id: 'providers',
+            label: 'AI providers',
+            status: 'fail',
+            detail: 'No provider is ready to run steps: none is enabled with an API key or a command.',
+            fix: 'Open Settings → Providers, add an API key (or enable the Claude CLI), then re-check.'
+          },
+      cli?.enabled
+        ? { id: 'cli-claude', label: 'Claude CLI', status: 'ok', detail: '`claude` found on PATH (2.1.4).' }
+        : { id: 'cli-claude', label: 'Claude CLI', status: 'warn', detail: '`claude` is installed but the provider is disabled.', fix: 'Enable "Claude CLI" in Settings → Providers to use your subscription.' },
+      { id: 'git', label: 'git', status: 'ok', detail: 'git 2.45.1 found on PATH. Needed for the Git panel, {{diff}} and committing applied files.' },
+      backend === 'os-keychain'
+        ? { id: 'secrets', label: 'Secret storage', status: 'ok', detail: 'API keys are encrypted with the OS keychain.' }
+        : backend === 'basic-text'
+          ? { id: 'secrets', label: 'Secret storage', status: 'warn', detail: 'No keyring was found, so API keys are only lightly obfuscated on disk.', fix: 'Install and unlock gnome-keyring or kwallet, then restart AI Factory.' }
+          : { id: 'secrets', label: 'Secret storage', status: 'fail', detail: 'Secure storage is unavailable, so API keys cannot be saved.', fix: 'Use a CLI provider (no key needed) or fix your OS keychain.' }
+    ]
+  }
+
+  const repoStatus = (): GitStatus =>
+    gitDisabled ? { isRepo: false, changes: [] } : { isRepo: true, branch: git.branch, head: git.head, changes: git.changes.map((c) => ({ ...c })), ahead: 1, behind: 0 }
+
+  const readMockFile = (file: string): FileContent => {
+    if (MOCK_BINARY_FILES.has(file)) return { exists: true, binary: true }
+    const written = fileContents.get(file)
+    if (written !== undefined) return { exists: true, content: written }
+    if (treeFiles().includes(file)) return { exists: true, content: mockFileContent(file) }
+    return { exists: false }
+  }
+
   const api: FactoryApi = {
     app: {
-      info: () => latency({ version: '0.1.0 (mock)', platform: 'linux', secretBackend: secretBackend(), dataDir: '/home/dev/.config/ai-factory' })
+      info: () => latency({ version: '0.1.0 (mock)', platform: 'linux', secretBackend: secretBackend(), dataDir: '/home/dev/.config/ai-factory' }),
+      doctor: () => latency(doctor(), 450)
     },
 
     factories: {
@@ -265,8 +354,16 @@ export function createMockApi(): FactoryApi {
       rerun: (runId) => {
         const run = engine.get(runId)
         if (!run) return Promise.reject(new Error('Run not found'))
-        return latency({ runId: engine.start(run.factory, run.input) }, 150)
+        return latency({ runId: engine.start(run.factory, run.input, { trigger: 'rerun' }) }, 150)
       },
+      resume: (runId) => {
+        try {
+          return latency({ runId: engine.resume(runId) }, 150)
+        } catch (error) {
+          return Promise.reject(error)
+        }
+      },
+      search: (query, limit) => latency(engine.search(query, limit), 280),
       exportToFile: (runId) => {
         const run = engine.get(runId)
         if (!run) return Promise.reject(new Error('Run not found'))
@@ -282,6 +379,10 @@ export function createMockApi(): FactoryApi {
         }
         const created = !(appliedFiles.has(artifact.file) || treeFiles().includes(artifact.file))
         appliedFiles.add(artifact.file)
+        fileContents.set(artifact.file, artifact.content)
+        const known = git.changes.find((c) => c.path === artifact.file)
+        if (known) known.code = created ? '??' : ' M'
+        else git.changes.push({ path: artifact.file, code: created ? '??' : ' M' })
         engine.recordApplied(runId, artifact.file, artifact.content.length)
         return latency({ file: artifact.file, created }, 250)
       }
@@ -341,7 +442,59 @@ export function createMockApi(): FactoryApi {
         if (truncated) text = text.slice(0, context.maxBytes)
         return latency({ text, bytes: text.length, files, truncated }, 250)
       },
-      openInFileManager: () => latency(undefined)
+      openInFileManager: () => latency(undefined),
+      readFile: (_projectPath, file) => {
+        if (file.startsWith('/') || file.split('/').includes('..')) return Promise.reject(new Error(`Refusing to read "${file}": it is outside the project folder.`))
+        return latency(readMockFile(file), 180)
+      }
+    },
+
+    git: {
+      status: () => latency(repoStatus(), 160),
+      diff: (_projectPath, file) => {
+        const changed = git.changes.filter((c) => !file || c.path === file)
+        return latency(changed.map((c) => `diff --git a/${c.path} b/${c.path}\n--- a/${c.path}\n+++ b/${c.path}\n@@ -1 +1 @@\n-old\n+new\n`).join(''))
+      },
+      createBranch: (_projectPath, name) => {
+        if (gitDisabled) return Promise.reject(new Error('This folder is not a git repository.'))
+        const problem = validateBranchName(name.trim(), git.branches)
+        if (problem) return Promise.reject(new Error(problem))
+        git.branches.add(name.trim())
+        git.branch = name.trim()
+        return latency(repoStatus(), 300)
+      },
+      commit: ({ message, files, runId }) => {
+        if (gitDisabled) return Promise.reject(new Error('This folder is not a git repository.'))
+        if (!message.trim()) return Promise.reject(new Error('The commit message is empty.'))
+        if (files.length === 0) return Promise.reject(new Error('There are no files to commit.'))
+        if (/hook-fail/i.test(message)) return Promise.reject(new Error('The pre-commit hook failed:\n  eslint: 2 errors in src/index.ts\nNothing was committed.'))
+        const sha = randomSha()
+        git.head = sha
+        git.changes = git.changes.filter((c) => !files.includes(c.path))
+        engine.recordCommitted(runId, sha, files, message)
+        return latency({ sha }, 500)
+      }
+    },
+
+    scheduler: {
+      list: () => {
+        const now = Date.now()
+        const infos: ScheduleInfo[] = [...factories.values()]
+          .filter((f) => f.schedule)
+          .map((f) => {
+            const schedule = f.schedule as NonNullable<Factory['schedule']>
+            const last = engine.summaries().find((r) => r.factoryId === f.id && r.trigger === 'schedule')
+            const next = schedule.enabled && settings.schedulerEnabled ? nextRunTime(schedule, now, last?.startedAt) : undefined
+            return {
+              factoryId: f.id,
+              factoryName: f.name,
+              schedule: clone(schedule),
+              ...(next !== undefined ? { nextRunAt: next } : {}),
+              ...(last ? { lastRunAt: last.startedAt, lastRunId: last.id } : {})
+            }
+          })
+        return latency(infos)
+      }
     },
 
     settings: {

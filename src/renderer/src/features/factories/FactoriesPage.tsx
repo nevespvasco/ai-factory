@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react'
-import type { Factory, RunStatus } from '@shared/domain'
+import { useEffect, useMemo, useState } from 'react'
+import type { Factory, RunStatus, ScheduleInfo } from '@shared/domain'
 import { api } from '@/api'
 import { Button, IconButton } from '@/components/Button'
 import { Badge, StatusPill } from '@/components/Badge'
@@ -11,10 +11,12 @@ import { Menu } from '@/components/Menu'
 import { PageHeader } from '@/components/PageHeader'
 import { SkeletonCards } from '@/components/Skeleton'
 import { formatRelative, pluralize } from '@/lib/format'
+import { describeSchedule } from '@/lib/schedule'
 import { useAsync, useDocumentTitle } from '@/lib/hooks'
 import { navigate } from '@/lib/router'
 import { countLeafSteps } from '@/lib/steps'
 import { isProviderUsable, providerLabel, useCatalog } from '@/state/catalog'
+import { hasProviderFailure, useDoctor } from '@/state/doctor'
 import { useRuns } from '@/state/runs'
 import { deleteFactory, duplicateFactory, exportFactory, togglePin } from './factoryActions'
 import { newFactoryMenuItems, useNewFactoryActions } from './newFactory'
@@ -42,24 +44,33 @@ function useLastRuns(): Map<string, LastRun> {
   }, [data, live])
 }
 
+/** First-run banner: nothing can run yet, and the setup checklist says exactly why. */
 function OnboardingCard() {
   return (
     <section className="onboarding" aria-labelledby="onboarding-title">
       <span className="onboarding__icon"><Icon name="key" size={20} /></span>
       <div className="onboarding__text">
-        <h2 id="onboarding-title">Connect an AI backend</h2>
+        <h2 id="onboarding-title">Finish setting up</h2>
         <p>
-          Factories need a model to run. Add an API key for Claude or an OpenAI-compatible service, or point AI Factory at a
-          CLI tool such as <code>claude</code>. Keys are stored in your OS keychain, never in the app files.
+          Factories need a model to run, and none is ready yet. Add an API key for Claude or an OpenAI-compatible service, or point
+          AI Factory at a CLI tool such as <code>claude</code>. The setup checklist shows what is missing and how to fix it.
         </p>
       </div>
-      <Button variant="primary" icon="sliders" onClick={() => navigate({ page: 'settings' })}>Open settings</Button>
+      <Button variant="primary" icon="clipboard" onClick={() => navigate({ page: 'settings', section: 'setup' })}>Open setup checklist</Button>
     </section>
   )
 }
 
-function FactoryCard({ factory, lastRun }: { factory: Factory; lastRun: LastRun | undefined }) {
+function useSchedules(): Map<string, ScheduleInfo> {
+  const factories = useCatalog((s) => s.factories.data)
+  const key = factories.map((f) => `${f.id}:${f.updatedAt}`).join('|')
+  const { data } = useAsync(() => api.scheduler.list(), [key])
+  return useMemo(() => new Map((data ?? []).map((info) => [info.factoryId, info])), [data])
+}
+
+function FactoryCard({ factory, lastRun, schedule }: { factory: Factory; lastRun: LastRun | undefined; schedule: ScheduleInfo | undefined }) {
   const providers = useCatalog((s) => s.providers.data)
+  const schedulerOn = useCatalog((s) => s.settings.data?.schedulerEnabled ?? true)
   const stepCount = countLeafSteps(factory.steps)
   return (
     <li className="card factory-card">
@@ -100,6 +111,16 @@ function FactoryCard({ factory, lastRun }: { factory: Factory; lastRun: LastRun 
       <div className="factory-card__meta">
         <Badge icon="sparkles" tone="accent">{providerLabel(providers, factory.providerId)}</Badge>
         <Badge icon="list">{pluralize(stepCount, 'step')}</Badge>
+        {factory.schedule?.enabled ? (
+          <Badge
+            icon="clock"
+            tone={schedulerOn ? 'info' : 'neutral'}
+            title={`${describeSchedule(factory.schedule)}${schedulerOn ? '' : ' (paused: scheduled runs are off in Settings)'}${schedule?.nextRunAt ? `. Next run ${new Date(schedule.nextRunAt).toLocaleString()}` : ''}`}
+          >
+            <span className="sr-only">Scheduled: </span>
+            {describeSchedule(factory.schedule)}
+          </Badge>
+        ) : null}
         <span className="spacer" />
         {lastRun ? (
           <>
@@ -121,7 +142,15 @@ export function FactoriesPage() {
   const loadFactories = useCatalog((s) => s.loadFactories)
   const actions = useNewFactoryActions()
   const lastRuns = useLastRuns()
+  const schedules = useSchedules()
   const [query, setQuery] = useState('')
+  const checks = useDoctor((s) => s.checks)
+  const doctorState = useDoctor((s) => s.state)
+
+  // Re-run the setup checks whenever this page is opened (the user may just have added a key).
+  useEffect(() => {
+    void useDoctor.getState().load()
+  }, [])
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase()
@@ -129,7 +158,11 @@ export function FactoriesPage() {
     return factories.filter((f) => `${f.name} ${f.description}`.toLowerCase().includes(needle))
   }, [factories, query])
 
-  const needsProvider = providers.state === 'ready' && !providers.data.some(isProviderUsable)
+  // The doctor is authoritative; before it answers (or if it fails) fall back to what the catalog already knows.
+  const needsProvider =
+    doctorState === 'ready' || checks.length > 0
+      ? hasProviderFailure(checks)
+      : providers.state === 'ready' && !providers.data.some(isProviderUsable)
 
   return (
     <div className="page">
@@ -181,7 +214,7 @@ export function FactoriesPage() {
             ) : (
               <ul className="card-grid factory-grid" aria-label="Factories">
                 {filtered.map((factory) => (
-                  <FactoryCard key={factory.id} factory={factory} lastRun={lastRuns.get(factory.id)} />
+                  <FactoryCard key={factory.id} factory={factory} lastRun={lastRuns.get(factory.id)} schedule={schedules.get(factory.id)} />
                 ))}
               </ul>
             )}

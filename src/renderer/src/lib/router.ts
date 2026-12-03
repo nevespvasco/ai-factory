@@ -1,16 +1,19 @@
 import { useMemo, useSyncExternalStore } from 'react'
 
-export type FactoryTab = 'run' | 'design' | 'context'
+export type FactoryTab = 'run' | 'design' | 'context' | 'schedule'
+export type SettingsSection = 'providers' | 'general' | 'setup' | 'about'
 
 export type Route =
   | { page: 'factories' }
   | { page: 'factory'; id: string; tab: FactoryTab; runId?: string }
-  | { page: 'history'; runId?: string }
+  /** `step` is a `StepRun.path` (or `input`) to scroll to and open, e.g. from a search hit. */
+  | { page: 'history'; runId?: string; step?: string }
   | { page: 'templates' }
   | { page: 'memory' }
-  | { page: 'settings' }
+  | { page: 'settings'; section?: SettingsSection }
 
-const TABS: readonly FactoryTab[] = ['run', 'design', 'context']
+const TABS: readonly FactoryTab[] = ['run', 'design', 'context', 'schedule']
+const SECTIONS: readonly SettingsSection[] = ['providers', 'general', 'setup', 'about']
 
 export function parseHash(hash: string): Route {
   const [, page, a, b, c] = hash.replace(/^#/, '').split('/').map(decodeURIComponent)
@@ -21,10 +24,13 @@ export function parseHash(hash: string): Route {
       return { page: 'factory', id: a, tab, ...(c ? { runId: c } : {}) }
     }
     case 'history':
-      return { page: 'history', ...(a ? { runId: a } : {}) }
+      return { page: 'history', ...(a ? { runId: a } : {}), ...(a && b ? { step: b } : {}) }
+    case 'settings': {
+      const section = SECTIONS.find((x) => x === a)
+      return { page, ...(section ? { section } : {}) }
+    }
     case 'templates':
     case 'memory':
-    case 'settings':
       return { page }
     default:
       return { page: 'factories' }
@@ -37,7 +43,9 @@ export function routePath(route: Route): string {
     case 'factory':
       return `/factory/${enc(route.id)}/${route.tab}${route.runId ? `/${enc(route.runId)}` : ''}`
     case 'history':
-      return `/history${route.runId ? `/${enc(route.runId)}` : ''}`
+      return `/history${route.runId ? `/${enc(route.runId)}${route.step ? `/${enc(route.step)}` : ''}` : ''}`
+    case 'settings':
+      return `/settings${route.section ? `/${route.section}` : ''}`
     default:
       return `/${route.page}`
   }

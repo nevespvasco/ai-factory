@@ -1,4 +1,4 @@
-import { create } from 'zustand'
+import { hotStore } from '@/state/hot'
 import type { ProviderChoice } from '@/components/ProviderModelPicker'
 
 interface RunDraft {
@@ -14,7 +14,7 @@ interface RunDraftState {
 const EMPTY: RunDraft = { input: '', choice: {} }
 
 /** Keeps the task text and provider override per factory while the user moves between tabs. */
-export const useRunDrafts = create<RunDraftState>((set) => ({
+export const useRunDrafts = hotStore<RunDraftState>(import.meta.hot, 'runDrafts', (set) => ({
   drafts: {},
   patch: (factoryId, patch) =>
     set((s) => ({ drafts: { ...s.drafts, [factoryId]: { ...(s.drafts[factoryId] ?? EMPTY), ...patch } } }))

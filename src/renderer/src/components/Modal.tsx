@@ -1,12 +1,13 @@
 import { useEffect, useId, useRef, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
+import { hotSingleton } from '@/state/hot'
 import { IconButton } from './Button'
 
 const FOCUSABLE =
   'a[href],button:not([disabled]),textarea:not([disabled]),input:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])'
 
 /** Open modals, topmost last; only the topmost reacts to Escape and Tab. */
-const stack: symbol[] = []
+const stack = hotSingleton(import.meta.hot, 'modal.stack', () => [] as symbol[])
 
 function setPageInert(inert: boolean): void {
   const root = document.getElementById('root')

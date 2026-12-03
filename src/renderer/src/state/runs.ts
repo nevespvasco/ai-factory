@@ -1,5 +1,4 @@
 import { useEffect } from 'react'
-import { create } from 'zustand'
 import type { RunEvent } from '@shared/domain'
 import { api } from '@/api'
 import { errorMessage } from '@/lib/errors'
@@ -11,6 +10,7 @@ import {
   type LiveRun
 } from '@/lib/runReducer'
 import { navigate } from '@/lib/router'
+import { hotSingleton, hotStore } from './hot'
 import { toast } from './toasts'
 
 interface RunsState {
@@ -23,7 +23,15 @@ interface RunsState {
   apply(event: RunEvent): void
 }
 
-export const useRuns = create<RunsState>((set) => ({
+/*
+ * HMR (dev only): this module owns the run store AND the ingestion state (coalescing queue, last seq per
+ * run, hydration buffers, the push-event subscription). If Vite re-evaluates it after an edit, all of that
+ * must stay the same objects, otherwise the old subscription keeps feeding an orphaned store and the UI
+ * stops updating. So: the store comes from `hotStore`, the ingestion state from `hotSingleton`, and the
+ * single subscription forwards to `sync.handler`, which each evaluation of this module points at its own
+ * (newest) `ingestRunEvent`.
+ */
+export const useRuns = hotStore<RunsState>(import.meta.hot, 'runs', (set) => ({
   live: {},
   finishedTick: 0,
   startedTick: 0,
@@ -46,16 +54,19 @@ export const useRuns = create<RunsState>((set) => ({
 
 type DeltaEvent = Extract<RunEvent, { type: 'step.delta' }>
 
-const pendingDeltas = new Map<string, DeltaEvent>()
-const lastSeq = new Map<string, number>()
-/** Runs being fetched because an event arrived for a run we have not seen. */
-const hydrating = new Map<string, RunEvent[]>()
-let frame = 0
+const ingestion = hotSingleton(import.meta.hot, 'runs.ingestion', () => ({
+  pendingDeltas: new Map<string, DeltaEvent>(),
+  lastSeq: new Map<string, number>(),
+  /** Runs being fetched because an event arrived for a run we have not seen. */
+  hydrating: new Map<string, RunEvent[]>(),
+  frame: 0
+}))
+const { pendingDeltas, lastSeq, hydrating } = ingestion
 
 function flushDeltas(): void {
-  if (frame) {
-    cancelAnimationFrame(frame)
-    frame = 0
+  if (ingestion.frame) {
+    cancelAnimationFrame(ingestion.frame)
+    ingestion.frame = 0
   }
   if (pendingDeltas.size === 0) return
   const batch = [...pendingDeltas.values()]
@@ -67,7 +78,7 @@ function queueDelta(event: DeltaEvent): void {
   const key = `${event.runId}\u0000${event.path}`
   const queued = pendingDeltas.get(key)
   pendingDeltas.set(key, queued ? { ...event, text: queued.text + event.text } : event)
-  if (!frame) frame = requestAnimationFrame(flushDeltas)
+  if (!ingestion.frame) ingestion.frame = requestAnimationFrame(flushDeltas)
 }
 
 function announce(event: RunEvent): void {
@@ -134,9 +145,13 @@ export function ingestRunEvent(event: RunEvent): void {
   announce(event)
 }
 
+/** The one place that is subscribed to the API; `handler` is replaced on every hot reload of this module. */
+const sync = hotSingleton(import.meta.hot, 'runs.sync', () => ({ handler: undefined as ((event: RunEvent) => void) | undefined }))
+sync.handler = ingestRunEvent
+
 /** Subscribes once to push events and restores runs that were already in flight. Returns unsubscribe. */
 export function startRunSync(): () => void {
-  const unsubscribe = api.onRunEvent(ingestRunEvent)
+  const unsubscribe = api.onRunEvent((event) => sync.handler?.(event))
   api.runs
     .active()
     .then((active) =>
@@ -155,7 +170,9 @@ export function startRunSync(): () => void {
 
 export type RunLoad = { status: 'loading' } | { status: 'missing' } | { status: 'error'; message: string }
 
-const loadStatus = create<{ byId: Record<string, RunLoad | undefined>; set(id: string, value: RunLoad | undefined): void }>(
+const loadStatus = hotStore<{ byId: Record<string, RunLoad | undefined>; set(id: string, value: RunLoad | undefined): void }>(
+  import.meta.hot,
+  'runs.loadStatus',
   (set) => ({
     byId: {},
     set: (id, value) => set((s) => ({ byId: { ...s.byId, [id]: value } }))

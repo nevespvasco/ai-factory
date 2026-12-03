@@ -5,6 +5,7 @@ import { CopyButton } from '@/components/CopyButton'
 import { Markdown } from '@/components/Markdown'
 import { Segmented } from '@/components/Fields'
 import { Icon } from '@/components/Icon'
+import { exitLabel } from '@/lib/runs'
 
 type View = 'rendered' | 'raw'
 type Section = 'output' | 'prompt'
@@ -14,8 +15,57 @@ interface Props {
   onSaveToMemory(step: StepRun): void
 }
 
+/** Terminal-style view of a command step: the command, its combined output and how it exited. */
+function TerminalOutput({ step }: { step: StepRun }) {
+  const output = useDeferredValue(step.output)
+  const live = step.status === 'running'
+  const exit = exitLabel(step.exitCode)
+  const scroller = useRef<HTMLDivElement>(null)
+  const pinned = useRef(true)
+  useEffect(() => {
+    const el = scroller.current
+    if (live && el && pinned.current) el.scrollTop = el.scrollHeight
+  }, [output, live])
+
+  return (
+    <div className="step-output">
+      <div className="step-output__bar">
+        <span className="step-output__label"><Icon name="terminal" size={14} /> Terminal output</span>
+        {exit ? <span className={`exit-chip exit-chip--${exit.tone}`}>{exit.text}</span> : null}
+        <span className="spacer" />
+        <CopyButton text={() => step.output} label="Copy output" />
+      </div>
+      <div
+        ref={scroller}
+        className="terminal"
+        tabIndex={0}
+        role="log"
+        aria-label="Command output"
+        aria-live={live ? 'off' : undefined}
+        onScroll={(e) => {
+          const el = e.currentTarget
+          pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
+        }}
+      >
+        <div className="terminal__command"><span className="terminal__prompt" aria-hidden="true">$</span> {step.command || '(no command)'}</div>
+        {output === '' ? (
+          <p className="terminal__empty">{live ? 'Waiting for output…' : 'No output.'}</p>
+        ) : (
+          <pre className="terminal__text">{output}</pre>
+        )}
+        {live && output !== '' ? <span className="step-output__cursor" aria-hidden="true" /> : null}
+      </div>
+    </div>
+  )
+}
+
 /** Output / prompt viewer for one step. Streams live while the step runs. */
 export function StepOutput({ step, onSaveToMemory }: Props) {
+  if (step.kind === 'command') return <TerminalOutput step={step} />
+  return <ModelOutput step={step} onSaveToMemory={onSaveToMemory} />
+}
+
+function ModelOutput({ step, onSaveToMemory }: Props) {
   const [section, setSection] = useState<Section>('output')
   const [view, setView] = useState<View>('rendered')
   const output = useDeferredValue(step.output)

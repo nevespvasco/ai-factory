@@ -1,5 +1,5 @@
 import type { RunEvent } from '@shared/domain'
-import { formatBytes, formatUsage } from '@/lib/format'
+import { formatBytes, formatCost, formatUsage } from '../../lib/format'
 
 export function describeEvent(event: RunEvent): string {
   switch (event.type) {
@@ -10,18 +10,25 @@ export function describeEvent(event: RunEvent): string {
     case 'step.delta':
       return `${event.path} · +${event.text.length} chars`
     case 'step.finished':
-      return `${event.step.title} → ${event.step.status}${event.step.usage ? ` · ${formatUsage(event.step.usage)}` : ''}${event.step.error ? ` · ${event.step.error}` : ''}`
+      return `${event.step.title} → ${event.step.status}${event.step.exitCode !== undefined ? ` · ${event.step.exitCode === null ? 'killed' : `exit ${event.step.exitCode}`}` : ''}${event.step.usage ? ` · ${formatUsage(event.step.usage)}${costSuffix(event.step.usage)}` : ''}${event.step.error ? ` · ${event.step.error}` : ''}`
     case 'approval.requested':
-      return `${event.gate} gate · ${event.step.title}`
+      return `${event.gate} gate · ${event.step.title}${event.step.kind === 'command' && event.step.command ? ` · $ ${event.step.command}` : ''}`
     case 'approval.resolved':
-      return `${event.action}${event.edited ? ' (output edited)' : ''} · ${event.path}`
+      return `${event.retry ? 'rejected, retry requested' : event.action}${event.edited ? ' (output edited)' : ''} · ${event.path}${event.reason ? ` · feedback: “${event.reason}”` : ''}`
     case 'memory.saved':
       return `entry ${event.entryId} · ${event.path}`
     case 'artifact.applied':
       return `${event.file} · ${formatBytes(event.bytes)}`
+    case 'git.committed':
+      return `${event.sha} · ${event.files.length} ${event.files.length === 1 ? 'file' : 'files'} · ${event.message}`
     case 'run.finished':
-      return `${event.status}${event.error ? ` · ${event.error}` : ''} · ${formatUsage(event.usage)}`
+      return `${event.status}${event.error ? ` · ${event.error}` : ''} · ${formatUsage(event.usage)}${costSuffix(event.usage)}`
   }
+}
+
+function costSuffix(usage: { costUsd?: number }): string {
+  const cost = formatCost(usage)
+  return cost ? ` · ${cost} (estimate)` : ''
 }
 
 export function eventTone(event: RunEvent): 'neutral' | 'info' | 'success' | 'warning' | 'error' | 'accent' {
@@ -36,10 +43,12 @@ export function eventTone(event: RunEvent): 'neutral' | 'info' | 'success' | 'wa
     case 'approval.requested':
       return 'warning'
     case 'approval.resolved':
-      return event.action === 'reject' ? 'error' : 'success'
+      return event.retry ? 'warning' : event.action === 'reject' ? 'error' : 'success'
     case 'memory.saved':
     case 'artifact.applied':
       return 'neutral'
+    case 'git.committed':
+      return 'success'
     case 'run.finished':
       return event.status === 'succeeded' ? 'success' : event.status === 'failed' ? 'error' : 'neutral'
   }

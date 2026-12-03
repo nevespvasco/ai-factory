@@ -19,7 +19,7 @@ import { useRoute, type Route } from '@/lib/router'
 import { useCatalog } from '@/state/catalog'
 import { startRunSync, useAwaitingCount } from '@/state/runs'
 import { useApplyAppearance } from '@/state/theme'
-import { useUi } from '@/state/ui'
+import { useUi, watchWindowWidth } from '@/state/ui'
 import type { MenuCommand } from '@shared/api'
 
 function Page({ route }: { route: Route }) {
@@ -29,13 +29,13 @@ function Page({ route }: { route: Route }) {
     case 'factory':
       return <FactoryWorkspace key={route.id} id={route.id} tab={route.tab} runId={route.runId} />
     case 'history':
-      return <HistoryPage runId={route.runId} />
+      return <HistoryPage runId={route.runId} step={route.step} />
     case 'templates':
       return <TemplatesPage />
     case 'memory':
       return <MemoryPage />
     case 'settings':
-      return <SettingsPage />
+      return <SettingsPage section={route.section} />
   }
 }
 
@@ -74,6 +74,8 @@ export function App() {
     void catalog.loadAppInfo()
     return startRunSync()
   }, [])
+
+  useEffect(() => watchWindowWidth(), [])
 
   useEffect(() => {
     document.title = awaiting > 0 ? `(${awaiting}) AI Factory` : 'AI Factory'

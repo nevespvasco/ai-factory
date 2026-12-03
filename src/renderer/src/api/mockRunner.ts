@@ -1,27 +1,46 @@
 import type { ApprovalDecision } from '@shared/api'
 import {
+  costOf,
   estimateTokens,
+  formatUsd,
   newId,
   type Artifact,
+  type Condition,
   type Factory,
+  type Price,
   type Run,
   type RunEvent,
+  type RunSearchHit,
   type RunStatus,
   type RunSummary,
+  type RunTrigger,
   type Step,
   type StepRun,
   type Usage
 } from '@shared/domain'
+import { describeCondition } from '../lib/condition'
+import { modelLabel } from '../lib/runs'
+import { mockProposedIndex } from './mockData'
 
 /**
  * Simulated run engine for the mock API: streams text in small chunks on timers, pauses at approval
- * gates, iterates loops and produces proposed files. Mirrors the event protocol of the real engine.
+ * gates, iterates loops, runs parallel groups concurrently, evaluates `when` conditions, "runs" commands
+ * (with approval unless the factory trusts them), retries steps with reviewer feedback, prices usage,
+ * enforces budgets and can resume a stopped run. It mirrors the event protocol of the real engine.
+ *
+ * Things you can trigger from the task text:
+ *  - the word "fail" (not "failing"/"failures"): the first model step of kind `generate` breaks mid-stream
+ *  - "failing tests": the first `npm test`-style command exits 1 even outside a loop
+ *  - a command containing "fail" exits 1
  */
 
 type EventBody = RunEvent extends infer E ? (E extends RunEvent ? Omit<E, 'seq' | 'ts' | 'runId'> : never) : never
 
 const FENCE = '```'
 const CANCELLED = Symbol('cancelled')
+/** The mock prompts are tiny; scale token counts so costs and budgets look like real runs. */
+const TOKEN_SCALE = 12
+const MAX_RETRIES = 5
 
 class RunAbort extends Error {
   constructor(
@@ -45,6 +64,10 @@ interface LiveRun {
 export interface StartOverrides {
   providerId?: string
   model?: string
+  trigger?: RunTrigger
+  /** `resume`: the run being continued, and its finished steps (reused instead of re-run). */
+  resumedFrom?: string
+  prior?: StepRun[]
   /** Seeding: skip delays, auto-approve gates and use synthetic timestamps. */
   fast?: { startedAt: number }
 }
@@ -52,6 +75,9 @@ export interface StartOverrides {
 export interface EngineDeps {
   defaultProviderId(): string | undefined
   providerName(id: string | undefined): string | undefined
+  providerDefaultModel(id: string | undefined): string | undefined
+  /** Price per million tokens for a provider/model, if the provider has pricing. */
+  price(id: string | undefined, model: string | undefined): Price | undefined
   memoryText(factoryId: string): string
   projectFiles(): string[]
   fileExists(file: string): boolean
@@ -71,27 +97,50 @@ function slug(input: string): string {
   return input.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'feature'
 }
 
-function generateOutput(step: Step, input: string, iteration: number | undefined): string {
+function generateOutput(step: Step, input: string, iteration: number | undefined, feedback: string): string {
   const topic = input.trim().split('\n')[0]?.slice(0, 80) || 'the task'
   const name = slug(input)
+  const revised = feedback ? `> Revised after your feedback: “${feedback.slice(0, 160)}”\n\n` : ''
   switch (step.kind) {
     case 'plan':
       return `## Plan for ${topic}\n\n1. Read the existing handlers in \`src/routes\` and the shared error type.\n2. Add a small, well-tested module in \`src/lib/${name}.ts\`.\n3. Wire it into \`src/index.ts\` behind a config flag.\n4. Cover the edge cases with tests.\n\n**Risks**\n\n- Behaviour changes for existing clients if the defaults are too strict.\n- The module must stay free of global state so it is easy to test.\n\n> Open question: should limits be configurable per route?`
     case 'generate':
-      return `I'll implement **${topic}** as a small module plus the wiring.\n\n${FENCE}ts file=src/lib/${name}.ts\nexport interface Options {\n  limit: number\n  windowMs: number\n}\n\nexport function create(options: Options) {\n  const hits = new Map<string, number[]>()\n  return function allow(key: string, now = Date.now()): boolean {\n    const recent = (hits.get(key) ?? []).filter((t) => now - t < options.windowMs)\n    if (recent.length >= options.limit) return false\n    hits.set(key, [...recent, now])\n    return true\n  }\n}\n${FENCE}\n\nAnd the wiring in the entry point:\n\n${FENCE}ts file=src/index.ts\nimport { create } from './lib/${name}'\n\nconst allow = create({ limit: 100, windowMs: 60_000 })\n\nexport function handle(request: { ip: string }) {\n  if (!allow(request.ip)) return { status: 429, error: 'Too many requests' }\n  return { status: 200, data: 'ok' }\n}\n${FENCE}\n\nNotes:\n\n- Time is injectable, so tests do not need fake timers.\n- Keys are plain strings; callers decide what to rate limit on.`
+      return `${revised}I'll implement **${topic}** as a small module plus the wiring.\n\n${FENCE}ts file=src/lib/${name}.ts\nexport interface Options {\n  limit: number\n  windowMs: number\n}\n\nexport function create(options: Options) {\n  const hits = new Map<string, number[]>()\n  return function allow(key: string, now = Date.now()): boolean {\n    const recent = (hits.get(key) ?? []).filter((t) => now - t < options.windowMs)\n    if (recent.length >= options.limit) return false\n    hits.set(key, [...recent, now])\n    return true\n  }\n}\n${FENCE}\n\nAnd the wiring in the entry point:\n\n${FENCE}ts file=src/index.ts\n${mockProposedIndex(name)}${FENCE}\n\nNotes:\n\n- Time is injectable, so tests do not need fake timers.\n- Keys are plain strings; callers decide what to rate limit on.`
     case 'review':
+      if (step.id === 'security') return `Security review:\n\n- **Low** — \`ip\` can be spoofed behind a proxy; document that \`X-Forwarded-For\` must be trusted explicitly.\n- No injection surface: keys are only used as Map keys.\n\n**approved** with one note.`
       if ((iteration ?? 1) >= 2) return `Re-read the updated files: the window is now pruned on every call and the limit is validated.\n\n**LGTM** — no blocking issues left.`
       return `Found two issues:\n\n1. **Medium** — \`hits\` grows without bound for keys that never return. Prune stale keys.\n2. **Low** — \`limit\` and \`windowMs\` are not validated; a zero window disables limiting silently.\n\nPlease address both before merging.`
     case 'refine':
-      return `Addressed the feedback (iteration ${iteration ?? 1}).\n\n${FENCE}ts file=src/lib/${name}.ts\nexport interface Options {\n  limit: number\n  windowMs: number\n}\n\nexport function create(options: Options) {\n  if (options.limit < 1 || options.windowMs < 1) throw new RangeError('limit and windowMs must be positive')\n  const hits = new Map<string, number[]>()\n  return function allow(key: string, now = Date.now()): boolean {\n    for (const [k, times] of hits) {\n      if (times.every((t) => now - t >= options.windowMs)) hits.delete(k)\n    }\n    const recent = (hits.get(key) ?? []).filter((t) => now - t < options.windowMs)\n    if (recent.length >= options.limit) return false\n    hits.set(key, [...recent, now])\n    return true\n  }\n}\n${FENCE}`
+      return `${revised}Addressed the feedback (iteration ${iteration ?? 1}).\n\n${FENCE}ts file=src/lib/${name}.ts\nexport interface Options {\n  limit: number\n  windowMs: number\n}\n\nexport function create(options: Options) {\n  if (options.limit < 1 || options.windowMs < 1) throw new RangeError('limit and windowMs must be positive')\n  const hits = new Map<string, number[]>()\n  return function allow(key: string, now = Date.now()): boolean {\n    for (const [k, times] of hits) {\n      if (times.every((t) => now - t >= options.windowMs)) hits.delete(k)\n    }\n    const recent = (hits.get(key) ?? []).filter((t) => now - t < options.windowMs)\n    if (recent.length >= options.limit) return false\n    hits.set(key, [...recent, now])\n    return true\n  }\n}\n${FENCE}`
     case 'test':
       return `Regression tests:\n\n${FENCE}ts file=tests/${name}.test.ts\nimport { describe, expect, it } from 'vitest'\nimport { create } from '../src/lib/${name}'\n\ndescribe('${name}', () => {\n  it('blocks after the limit', () => {\n    const allow = create({ limit: 2, windowMs: 1000 })\n    expect([allow('a', 0), allow('a', 1), allow('a', 2)]).toEqual([true, true, false])\n  })\n\n  it('recovers after the window', () => {\n    const allow = create({ limit: 1, windowMs: 1000 })\n    allow('a', 0)\n    expect(allow('a', 1001)).toBe(true)\n  })\n})\n${FENCE}`
     case 'document':
       return `## Changelog\n\n### Added\n\n- Request rate limiting for ${topic}. Defaults to **100 requests per minute** per client.\n\n### Notes\n\n| Setting | Default |\n| --- | --- |\n| \`limit\` | 100 |\n| \`windowMs\` | 60000 |\n\nSee \`src/lib/${name}.ts\`.`
     case 'custom':
     case 'loop':
-      return `Here is a draft based on your input:\n\n- ${topic}\n- Keep the tone friendly and concise.\n- Lead with what changes for the customer.\n\n*Edit freely before sharing.*`
+    case 'parallel':
+    case 'command':
+      return `${revised}Here is a draft based on your input:\n\n- ${topic}\n- Keep the tone friendly and concise.\n- Lead with what changes for the customer.\n\n*Edit freely before sharing.*`
   }
+}
+
+/** The pretend result of running a shell command. */
+function commandResult(command: string, input: string, iteration: number | undefined): { text: string; code: number } {
+  const header = ''
+  if (/fail/i.test(command)) {
+    return { code: 1, text: `${header}Running checks...\nError: step "fail" always fails in the mock.\n` }
+  }
+  if (/\btest\b|vitest|jest/.test(command)) {
+    const failing = iteration !== undefined ? iteration === 1 : /failing tests/i.test(input)
+    if (failing) {
+      return {
+        code: 1,
+        text: `${header}\n RUN  v3.0.0 /home/dev/projects/acme-api\n\n ✓ tests/users.test.ts (4)\n ✗ tests/orders.test.ts (6 | 2 failed)\n   × returns 400 for an empty cart\n     AssertionError: expected 500 to be 400\n   × keeps totals in cents\n     AssertionError: expected 10.5 to be 1050\n\n Test Files  1 failed | 1 passed (2)\n      Tests  2 failed | 8 passed (10)\n`
+      }
+    }
+    return { code: 0, text: `${header}\n RUN  v3.0.0 /home/dev/projects/acme-api\n\n ✓ tests/users.test.ts (4)\n ✓ tests/orders.test.ts (6)\n\n Test Files  2 passed (2)\n      Tests  10 passed (10) - all tests passed\n` }
+  }
+  return { code: 0, text: `${header}ok  (0.4s)\n` }
 }
 
 export function extractArtifacts(
@@ -105,6 +154,38 @@ export function extractArtifacts(
     found.push({ runId, path: step.path, file, language: match[1] || 'text', content: match[3] ?? '', exists: exists(file) })
   }
   return found
+}
+
+function evaluate(condition: Condition, text: string): boolean {
+  switch (condition.op) {
+    case 'contains':
+      return text.toLowerCase().includes(condition.value.toLowerCase())
+    case 'not-contains':
+      return !text.toLowerCase().includes(condition.value.toLowerCase())
+    case 'matches':
+      try {
+        return new RegExp(condition.value, 'i').test(text)
+      } catch {
+        return false
+      }
+  }
+}
+
+function snippetAround(text: string, words: string[], radius = 70): string {
+  const lower = text.toLowerCase()
+  const index = Math.min(...words.map((w) => lower.indexOf(w)).filter((i) => i >= 0))
+  const start = Math.max(0, (Number.isFinite(index) ? index : 0) - radius)
+  const end = Math.min(text.length, start + radius * 2 + (words[0]?.length ?? 0))
+  const body = text.slice(start, end).replace(/\s+/g, ' ').trim()
+  return `${start > 0 ? '…' : ''}${body}${end < text.length ? '…' : ''}`
+}
+
+interface ExecContext {
+  overrides: StartOverrides
+  outputs: Map<string, string>
+  state: { previous: string }
+  /** Set while running inside a parallel group (children share nothing but the outputs map). */
+  group?: { id: string }
 }
 
 export class MockRunEngine {
@@ -131,13 +212,27 @@ export class MockRunEngine {
       startedAt: clock(),
       stepRuns: [],
       usage: { inputTokens: 0, outputTokens: 0 },
-      factory: structuredClone(factory)
+      factory: structuredClone(factory),
+      trigger: overrides.trigger ?? 'manual',
+      ...(overrides.resumedFrom ? { resumedFrom: overrides.resumedFrom } : {})
     }
     const live: LiveRun = { run, events: [], seq: 0, cancelled: false, fast: fast !== undefined, clock, pending: new Map() }
     this.runs.set(run.id, live)
     this.emit(live, { type: 'run.started', run: structuredClone(run) })
     void this.execute(live, overrides)
     return run.id
+  }
+
+  /** A new run that reuses the finished steps of a failed or cancelled one. */
+  resume(runId: string): string {
+    const source = this.runs.get(runId)
+    if (!source) throw new Error('Run not found')
+    if (source.run.status !== 'failed' && source.run.status !== 'cancelled') throw new Error('Only a failed or cancelled run can be resumed.')
+    return this.start(source.run.factory, source.run.input, {
+      trigger: 'resume',
+      resumedFrom: runId,
+      prior: structuredClone(source.run.stepRuns.filter((s) => s.status === 'succeeded'))
+    })
   }
 
   cancel(runId: string): void {
@@ -167,20 +262,41 @@ export class MockRunEngine {
   }
 
   summaries(): RunSummary[] {
-    return [...this.runs.values()]
-      .map(({ run }) => ({
-        id: run.id,
-        factoryId: run.factoryId,
-        factoryName: run.factoryName,
-        status: run.status,
-        startedAt: run.startedAt,
-        finishedAt: run.finishedAt,
-        usage: run.usage,
-        input: run.input,
-        stepCount: run.stepRuns.length,
-        failedStep: run.stepRuns.find((s) => s.status === 'failed')?.title
-      }))
-      .sort((a, b) => b.startedAt - a.startedAt)
+    return [...this.runs.values()].map(({ run }) => this.summary(run)).sort((a, b) => b.startedAt - a.startedAt)
+  }
+
+  private summary(run: Run): RunSummary {
+    return {
+      id: run.id,
+      factoryId: run.factoryId,
+      factoryName: run.factoryName,
+      status: run.status,
+      startedAt: run.startedAt,
+      finishedAt: run.finishedAt,
+      usage: run.usage.inputTokens + run.usage.outputTokens > 0 ? run.usage : this.sumUsage(run),
+      input: run.input,
+      stepCount: run.stepRuns.length,
+      failedStep: run.stepRuns.find((s) => s.status === 'failed')?.title,
+      models: [...new Set(run.stepRuns.map(modelLabel).filter((l): l is string => !!l))],
+      ...(run.trigger ? { trigger: run.trigger } : {})
+    }
+  }
+
+  /** Full-text search over inputs, prompts and outputs. */
+  search(query: string, limit = 30): RunSearchHit[] {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+    if (words.length === 0) return []
+    const matches = (text: string | undefined): boolean => !!text && words.every((w) => text.toLowerCase().includes(w))
+    const hits: RunSearchHit[] = []
+    for (const { run } of [...this.runs.values()].sort((a, b) => b.run.startedAt - a.run.startedAt)) {
+      const summary = this.summary(run)
+      if (matches(run.input)) hits.push({ run: summary, where: 'input', title: 'Task', snippet: snippetAround(run.input, words) })
+      for (const step of run.stepRuns) {
+        const text = matches(step.output) ? step.output : matches(step.prompt) ? step.prompt : undefined
+        if (text) hits.push({ run: summary, where: step.path, title: step.iteration ? `${step.title} (iteration ${step.iteration})` : step.title, snippet: snippetAround(text, words) })
+      }
+    }
+    return hits.slice(0, limit)
   }
 
   artifacts(runId: string, path: string): Artifact[] {
@@ -193,6 +309,11 @@ export class MockRunEngine {
     if (live) this.emit(live, { type: 'artifact.applied', file, bytes })
   }
 
+  recordCommitted(runId: string | undefined, sha: string, files: string[], message: string): void {
+    const live = runId ? this.runs.get(runId) : undefined
+    if (live) this.emit(live, { type: 'git.committed', sha, files, message })
+  }
+
   /* ------------------------------------------------------------------ */
 
   private emit(live: LiveRun, body: EventBody): void {
@@ -203,11 +324,23 @@ export class MockRunEngine {
     for (const listener of this.listeners) listener(structuredClone(event))
   }
 
+  private sumUsage(run: Run): Usage {
+    let costUsd: number | undefined
+    let inputTokens = 0
+    let outputTokens = 0
+    for (const s of run.stepRuns) {
+      inputTokens += s.usage?.inputTokens ?? 0
+      outputTokens += s.usage?.outputTokens ?? 0
+      if (s.usage?.costUsd !== undefined) costUsd = (costUsd ?? 0) + s.usage.costUsd
+    }
+    return { inputTokens, outputTokens, ...(costUsd !== undefined ? { costUsd } : {}) }
+  }
+
   private async execute(live: LiveRun, overrides: StartOverrides): Promise<void> {
     const { run } = live
     const outputs = new Map<string, string>()
     const state = { previous: '' }
-    const context = { overrides, outputs, state }
+    const context: ExecContext = { overrides, outputs, state }
     let status: RunStatus = 'succeeded'
     let error: string | undefined
     try {
@@ -216,13 +349,7 @@ export class MockRunEngine {
       status = caught instanceof RunAbort ? caught.status : 'failed'
       error = caught instanceof Error ? caught.message : 'Unexpected error'
     }
-    const usage = run.stepRuns.reduce<Usage>(
-      (sum, s) => ({
-        inputTokens: sum.inputTokens + (s.usage?.inputTokens ?? 0),
-        outputTokens: sum.outputTokens + (s.usage?.outputTokens ?? 0)
-      }),
-      { inputTokens: 0, outputTokens: 0 }
-    )
+    const usage = this.sumUsage(run)
     run.status = status
     run.usage = usage
     run.finishedAt = live.clock()
@@ -238,30 +365,100 @@ export class MockRunEngine {
   ): Promise<void> {
     for (const step of steps) {
       this.assertActive(live)
-      const path = loop ? `${loop.id}#${loop.iteration}/${step.id}` : step.id
-      if (step.disabled) {
-        this.finishStep(live, this.begin(live, step, path, loop?.iteration, context, 'skipped'), 'skipped')
-        continue
-      }
-      if (step.kind === 'loop') await this.runLoop(live, step, context)
-      else await this.runStep(live, step, path, loop?.iteration, context)
+      const path = `${loop ? `${loop.id}#${loop.iteration}/` : ''}${context.group ? `${context.group.id}/` : ''}${step.id}`
+      await this.runOne(live, step, path, loop?.iteration, context)
     }
+  }
+
+  private async runOne(live: LiveRun, step: Step, path: string, iteration: number | undefined, context: ExecContext): Promise<void> {
+    if (step.disabled) {
+      this.finishStep(live, this.begin(live, step, path, iteration, context, 'skipped', { skipReason: 'Step is disabled.' }), 'skipped')
+      return
+    }
+    if (step.when) {
+      const source = step.when.source === 'previous' ? context.state.previous : (context.outputs.get(step.when.source) ?? '')
+      if (!evaluate(step.when, source)) {
+        const label = (id: string): string => {
+          const found = live.run.factory.steps.flatMap((s) => [s, ...(s.steps ?? [])]).find((s) => s.id === id)
+          return found ? `${found.title} output` : id
+        }
+        const reason = `Condition not met: ${describeCondition(step.when, label)}`
+        this.finishStep(live, this.begin(live, step, path, iteration, context, 'skipped', { skipReason: reason }), 'skipped')
+        return
+      }
+    }
+    const reused = context.overrides.prior?.find((s) => s.path === path && s.kind !== 'loop' && s.kind !== 'parallel')
+    if (reused) {
+      this.reuse(live, reused, context)
+      return
+    }
+    if (step.kind === 'loop') await this.runLoop(live, step, context)
+    else if (step.kind === 'parallel') await this.runParallel(live, step, path, context)
+    else if (step.kind === 'command') await this.runCommand(live, step, path, iteration, context)
+    else await this.runStep(live, step, path, iteration, context)
+  }
+
+  private reuse(live: LiveRun, prior: StepRun, context: ExecContext): void {
+    const copy = structuredClone(prior)
+    live.run.stepRuns.push({ ...copy, status: 'running' })
+    this.emit(live, { type: 'step.started', step: structuredClone({ ...copy, status: 'running' }) })
+    const mine = live.run.stepRuns[live.run.stepRuns.length - 1] as StepRun
+    mine.status = 'succeeded'
+    this.emit(live, { type: 'step.finished', step: structuredClone(mine) })
+    context.outputs.set(copy.stepId, copy.output)
+    context.state.previous = copy.output
   }
 
   private async runLoop(live: LiveRun, step: Step, context: ExecContext): Promise<void> {
     const loopRun = this.begin(live, step, step.id, undefined, context, 'running')
     const max = step.maxIterations ?? 3
     let done = 0
-    for (let iteration = 1; iteration <= max; iteration++) {
-      const before = live.run.stepRuns.length
-      await this.runList(live, step.steps ?? [], { id: step.id, iteration }, context)
-      done = iteration
-      const produced = live.run.stepRuns.slice(before).map((s) => s.output.toLowerCase())
-      if (step.stopWhen && produced.some((o) => o.includes(step.stopWhen?.toLowerCase() ?? '\u0000'))) break
+    try {
+      for (let iteration = 1; iteration <= max; iteration++) {
+        const before = live.run.stepRuns.length
+        await this.runList(live, step.steps ?? [], { id: step.id, iteration }, context)
+        done = iteration
+        const produced = live.run.stepRuns.slice(before).map((s) => s.output.toLowerCase())
+        if (step.stopWhen && produced.some((o) => o.includes(step.stopWhen?.toLowerCase() ?? '\u0000'))) break
+      }
+    } catch (caught) {
+      loopRun.output = `Stopped during iteration ${done + 1} of up to ${max}.`
+      this.finishStep(live, loopRun, caught instanceof RunAbort && caught.status === 'cancelled' ? 'cancelled' : 'failed')
+      throw caught
     }
     loopRun.output = `Ran ${done} of up to ${max} iteration${max === 1 ? '' : 's'}.`
     context.outputs.set(step.id, loopRun.output)
     this.finishStep(live, loopRun, 'succeeded')
+  }
+
+  private async runParallel(live: LiveRun, step: Step, path: string, context: ExecContext): Promise<void> {
+    const groupRun = this.begin(live, step, path, undefined, context, 'running')
+    const base = context.state.previous
+    const children = step.steps ?? []
+    // Children run at the same time and cannot read each other; they all start from the same "previous".
+    const results = await Promise.allSettled(
+      children.map((child) =>
+        this.runOne(live, child, `${step.id}/${child.id}`, undefined, {
+          overrides: context.overrides,
+          outputs: context.outputs,
+          state: { previous: base },
+          group: { id: step.id }
+        })
+      )
+    )
+    const joined = children
+      .map((child) => `### ${child.title}\n${context.outputs.get(child.id) ?? '(no output)'}`)
+      .join('\n\n')
+    groupRun.output = `${children.length} step${children.length === 1 ? '' : 's'} ran in parallel.`
+    const failure = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
+    if (failure) {
+      const reason = failure.reason as unknown
+      this.finishStep(live, groupRun, reason instanceof RunAbort && reason.status === 'cancelled' ? 'cancelled' : 'failed', reason instanceof Error && !(reason instanceof RunAbort && reason.status === 'cancelled') ? reason.message : undefined)
+      throw reason
+    }
+    context.outputs.set(step.id, joined)
+    context.state.previous = joined
+    this.finishStep(live, groupRun, 'succeeded')
   }
 
   private begin(
@@ -270,17 +467,12 @@ export class MockRunEngine {
     path: string,
     iteration: number | undefined,
     context: ExecContext,
-    status: StepRun['status']
+    status: StepRun['status'],
+    extra: Partial<StepRun> = {}
   ): StepRun {
+    const isModel = step.kind !== 'loop' && step.kind !== 'parallel' && step.kind !== 'command'
     const providerId = step.providerId ?? context.overrides.providerId ?? live.run.factory.providerId ?? this.deps.defaultProviderId()
-    const model = step.model ?? context.overrides.model ?? live.run.factory.model
-    const vars = {
-      input: live.run.input,
-      memory: this.deps.memoryText(live.run.factoryId),
-      files: `Project files:\n${this.deps.projectFiles().map((f) => `- ${f}`).join('\n')}`,
-      previous: context.state.previous,
-      iteration: String(iteration ?? '')
-    }
+    const model = step.model ?? context.overrides.model ?? live.run.factory.model ?? this.deps.providerDefaultModel(providerId)
     const stepRun: StepRun = {
       path,
       stepId: step.id,
@@ -288,53 +480,86 @@ export class MockRunEngine {
       kind: step.kind,
       ...(iteration !== undefined ? { iteration } : {}),
       status,
-      ...(providerId ? { providerId, providerName: this.deps.providerName(providerId) } : {}),
-      ...(model ? { model } : {}),
-      prompt: step.kind === 'loop' ? undefined : renderPrompt(step.prompt, vars, context.outputs),
+      ...(isModel && providerId ? { providerId, providerName: this.deps.providerName(providerId) } : {}),
+      ...(isModel && model ? { model } : {}),
+      ...(isModel ? { prompt: this.renderStepPrompt(live, step, iteration, context, '', '') } : {}),
+      ...(step.kind === 'command' ? { command: step.command ?? '' } : {}),
       output: '',
-      startedAt: live.clock()
+      startedAt: live.clock(),
+      ...extra
     }
     live.run.stepRuns.push(stepRun)
     this.emit(live, { type: 'step.started', step: structuredClone(stepRun) })
     return stepRun
   }
 
-  private finishStep(live: LiveRun, stepRun: StepRun, status: StepRun['status'], error?: string): void {
+  private renderStepPrompt(live: LiveRun, step: Step, iteration: number | undefined, context: ExecContext, feedback: string, rejected: string): string {
+    return renderPrompt(
+      step.prompt,
+      {
+        input: live.run.input,
+        memory: this.deps.memoryText(live.run.factoryId),
+        files: `Project files:\n${this.deps.projectFiles().map((f) => `- ${f}`).join('\n')}`,
+        previous: context.state.previous,
+        iteration: String(iteration ?? ''),
+        diff: 'diff --git a/src/index.ts b/src/index.ts\n@@ -1,3 +1,4 @@ (mock working tree diff)',
+        feedback,
+        rejected
+      },
+      context.outputs
+    )
+  }
+
+  private finishStep(live: LiveRun, stepRun: StepRun, status: StepRun['status'], error?: string, tokens?: { input: number; output: number }): void {
     stepRun.status = status
     stepRun.finishedAt = live.clock()
     if (error) stepRun.error = error
-    if (stepRun.kind !== 'loop' && stepRun.prompt !== undefined && status === 'succeeded') {
-      stepRun.usage = { inputTokens: estimateTokens(stepRun.prompt), outputTokens: estimateTokens(stepRun.output) }
+    const isModel = stepRun.kind !== 'loop' && stepRun.kind !== 'parallel' && stepRun.kind !== 'command'
+    if (isModel && stepRun.prompt !== undefined && status === 'succeeded') {
+      const inputTokens = tokens?.input ?? estimateTokens(stepRun.prompt) * TOKEN_SCALE
+      const outputTokens = tokens?.output ?? estimateTokens(stepRun.output) * TOKEN_SCALE
+      const price = this.deps.price(stepRun.providerId, stepRun.model)
+      const cost = costOf({ inputTokens, outputTokens }, price)
+      stepRun.usage = { inputTokens, outputTokens, ...(cost !== undefined ? { costUsd: cost } : {}) }
     }
     this.emit(live, { type: 'step.finished', step: structuredClone(stepRun) })
   }
 
-  private async runStep(
-    live: LiveRun,
-    step: Step,
-    path: string,
-    iteration: number | undefined,
-    context: ExecContext
-  ): Promise<void> {
+  /** Fails the run once the factory budget is passed (checked after every finished step, like the engine). */
+  private checkBudget(live: LiveRun): void {
+    const budget = live.run.factory.budget
+    if (!budget) return
+    const used = this.sumUsage(live.run)
+    const tokens = used.inputTokens + used.outputTokens
+    if (budget.maxCostUsd !== undefined && used.costUsd !== undefined && used.costUsd > budget.maxCostUsd) {
+      throw new RunAbort('failed', `Budget exceeded: estimated cost ${formatUsd(used.costUsd)} is over the ${formatUsd(budget.maxCostUsd)} limit.`)
+    }
+    if (budget.maxTokens !== undefined && tokens > budget.maxTokens) {
+      throw new RunAbort('failed', `Budget exceeded: ${tokens.toLocaleString('en-US')} tokens is over the ${budget.maxTokens.toLocaleString('en-US')} limit.`)
+    }
+  }
+
+  private async runCommand(live: LiveRun, step: Step, path: string, iteration: number | undefined, context: ExecContext): Promise<void> {
     const stepRun = this.begin(live, step, path, iteration, context, 'running')
     try {
-      if (step.gate === 'before') await this.awaitGate(live, stepRun, 'before', step)
-      await this.pause(live, 500)
-
-      const text = generateOutput(step, live.run.input, iteration)
-      const fails = /\bfail(s|ed|ure)?\b/i.test(live.run.input) && step.kind === 'generate'
-      const limit = fails ? Math.floor(text.length * 0.4) : text.length
-      for (let i = 0; i < limit; ) {
+      if (!live.run.factory.trustCommands || step.gate === 'before') await this.awaitGate(live, stepRun, 'before', step)
+      const result = commandResult(step.command ?? '', live.run.input, iteration)
+      const lines = result.text.split('\n')
+      for (const [i, line] of lines.entries()) {
         this.assertActive(live)
-        const size = 6 + Math.floor(Math.random() * 18)
-        const chunk = text.slice(i, Math.min(limit, i + size))
-        i += chunk.length
+        const chunk = i < lines.length - 1 ? `${line}\n` : line
+        if (chunk === '') continue
         stepRun.output += chunk
         this.emit(live, { type: 'step.delta', path, text: chunk })
-        await this.pause(live, 22 + Math.random() * 30)
+        await this.pause(live, 90)
       }
-      if (fails) throw new RunAbort('failed', 'Provider returned 529: overloaded_error. Try again in a moment.')
-
+      const footer = `\n[exit code ${result.code}]`
+      stepRun.output += footer
+      this.emit(live, { type: 'step.delta', path, text: footer })
+      stepRun.exitCode = result.code
+      if (result.code !== 0 && !step.allowFailure) {
+        throw new RunAbort('failed', `Command exited with code ${result.code}.`)
+      }
       if (step.gate === 'after') await this.awaitGate(live, stepRun, 'after', step)
       context.outputs.set(step.id, stepRun.output)
       context.state.previous = stepRun.output
@@ -346,22 +571,100 @@ export class MockRunEngine {
     }
   }
 
-  private async awaitGate(live: LiveRun, stepRun: StepRun, gate: 'before' | 'after', step: Step): Promise<void> {
-    if (live.fast) return
+  private async runStep(
+    live: LiveRun,
+    step: Step,
+    path: string,
+    iteration: number | undefined,
+    context: ExecContext
+  ): Promise<void> {
+    const stepRun = this.begin(live, step, path, iteration, context, 'running')
+    let feedback = ''
+    let rejected = ''
+    const spent = { input: 0, output: 0 }
+    try {
+      if (step.gate === 'before') await this.awaitGate(live, stepRun, 'before', step)
+      for (;;) {
+        await this.pause(live, 500)
+        const text = generateOutput(step, live.run.input, iteration, feedback)
+        const fails =
+          !context.overrides.prior && /\bfail(s|ed|ure)?\b/i.test(live.run.input) && step.kind === 'generate' && (stepRun.retries ?? 0) === 0
+        const limit = fails ? Math.floor(text.length * 0.4) : text.length
+        for (let i = 0; i < limit; ) {
+          this.assertActive(live)
+          const size = 6 + Math.floor(Math.random() * 18)
+          const chunk = text.slice(i, Math.min(limit, i + size))
+          i += chunk.length
+          stepRun.output += chunk
+          this.emit(live, { type: 'step.delta', path, text: chunk })
+          await this.pause(live, 22 + Math.random() * 30)
+        }
+        if (fails) throw new RunAbort('failed', 'Provider returned 529: overloaded_error. Try again in a moment.')
+
+        if (step.gate !== 'after') break
+        const outcome = await this.awaitGate(live, stepRun, 'after', step)
+        if (!outcome.retry) break
+        // Reviewer asked for another attempt: count what this attempt cost, then start over with their feedback.
+        spent.input += estimateTokens(stepRun.prompt ?? '') * TOKEN_SCALE
+        spent.output += estimateTokens(stepRun.output) * TOKEN_SCALE
+        feedback = outcome.reason ?? ''
+        rejected = stepRun.output
+        stepRun.retries = (stepRun.retries ?? 0) + 1
+        stepRun.output = ''
+        stepRun.prompt = this.renderStepPrompt(live, step, iteration, context, feedback, rejected)
+        stepRun.status = 'running'
+        this.emit(live, { type: 'step.started', step: structuredClone(stepRun) })
+      }
+      context.outputs.set(step.id, stepRun.output)
+      context.state.previous = stepRun.output
+      this.finishStep(live, stepRun, 'succeeded', undefined, {
+        input: spent.input + estimateTokens(stepRun.prompt ?? '') * TOKEN_SCALE,
+        output: spent.output + estimateTokens(stepRun.output) * TOKEN_SCALE
+      })
+    } catch (caught) {
+      const abort = caught instanceof RunAbort ? caught : new RunAbort('failed', caught instanceof Error ? caught.message : 'Unexpected error')
+      this.finishStep(live, stepRun, abort.status === 'cancelled' ? 'cancelled' : 'failed', abort.status === 'cancelled' ? undefined : abort.message)
+      throw abort
+    }
+    this.checkBudget(live)
+  }
+
+  private async awaitGate(
+    live: LiveRun,
+    stepRun: StepRun,
+    gate: 'before' | 'after',
+    step: Step
+  ): Promise<{ retry: false } | { retry: true; reason?: string }> {
+    if (live.fast) return { retry: false }
     stepRun.status = 'awaiting-approval'
+    stepRun.gate = gate
     live.run.status = 'awaiting-approval'
     this.emit(live, { type: 'approval.requested', path: stepRun.path, gate, step: structuredClone(stepRun) })
     const decision = await new Promise<ApprovalDecision | typeof CANCELLED>((resolve) => live.pending.set(stepRun.path, resolve))
     live.pending.delete(stepRun.path)
     if (decision === CANCELLED) throw new RunAbort('cancelled', 'Run cancelled')
     const edited = decision.action === 'approve' && decision.editedOutput !== undefined && decision.editedOutput !== stepRun.output
-    this.emit(live, { type: 'approval.resolved', path: stepRun.path, action: decision.action, edited })
+    const reason = decision.action === 'reject' ? decision.reason : undefined
+    const retry = decision.action === 'reject' && decision.retry === true && gate === 'after'
+    this.emit(live, {
+      type: 'approval.resolved',
+      path: stepRun.path,
+      action: decision.action,
+      edited,
+      ...(reason ? { reason } : {}),
+      ...(retry ? { retry: true } : {})
+    })
     stepRun.status = 'running'
-    live.run.status = 'running'
+    delete stepRun.gate
+    // Several steps can be waiting at once (parallel groups); the run is running again only when none is.
+    live.run.status = live.pending.size === 0 ? 'running' : 'awaiting-approval'
     if (decision.action === 'reject') {
-      throw new RunAbort('cancelled', `Rejected at the "${step.title}" gate${decision.reason ? `: ${decision.reason}` : ''}`)
+      if (retry && (stepRun.retries ?? 0) < MAX_RETRIES) return { retry: true, reason }
+      const why = retry ? `retry limit (${MAX_RETRIES}) reached` : reason
+      throw new RunAbort('cancelled', `Rejected at the "${step.title}" gate${why ? `: ${why}` : ''}`)
     }
     if (edited && decision.editedOutput !== undefined) stepRun.output = decision.editedOutput
+    return { retry: false }
   }
 
   private assertActive(live: LiveRun): void {
@@ -372,10 +675,4 @@ export class MockRunEngine {
     if (!live.fast) await sleep(ms)
     this.assertActive(live)
   }
-}
-
-interface ExecContext {
-  overrides: StartOverrides
-  outputs: Map<string, string>
-  state: { previous: string }
 }

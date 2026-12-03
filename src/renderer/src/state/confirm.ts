@@ -1,4 +1,4 @@
-import { create } from 'zustand'
+import { hotStore } from './hot'
 
 export interface ConfirmOptions {
   title: string
@@ -13,7 +13,7 @@ interface ConfirmState {
   close(ok: boolean): void
 }
 
-export const useConfirmState = create<ConfirmState>((set, get) => ({
+export const useConfirmState = hotStore<ConfirmState>(import.meta.hot, 'confirm', (set, get) => ({
   request: null,
   close: (ok) => {
     get().request?.resolve(ok)

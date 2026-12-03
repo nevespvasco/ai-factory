@@ -1,20 +1,24 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { Run, StepRun } from '@shared/domain'
 import { api } from '@/api'
 import { Badge, StatusPill } from '@/components/Badge'
 import { Button } from '@/components/Button'
+import { CostLabel } from '@/components/CostLabel'
 import { EmptyState, ErrorState } from '@/components/EmptyState'
 import { Icon } from '@/components/Icon'
+import { Link } from '@/components/Link'
 import { SkeletonBlock } from '@/components/Skeleton'
+import { budgetProgress } from '@/lib/budget'
 import { errorMessage } from '@/lib/errors'
 import { formatDateTime, formatDuration, formatUsage } from '@/lib/format'
 import { useNow } from '@/lib/hooks'
 import { isActiveStatus, totalUsage } from '@/lib/runReducer'
-import { providersUsed, runDurationMs } from '@/lib/runs'
+import { canResume, isBudgetExceeded, modelLabelsUsed, runDurationMs, triggerBadge } from '@/lib/runs'
 import { buildTimeline, flattenTimeline } from '@/lib/timeline'
 import { openRun, useLiveRun } from '@/state/runs'
 import { toast } from '@/state/toasts'
 import { navigate } from '@/lib/router'
+import { BudgetMeter } from './BudgetMeter'
 import { ArtifactsPanel } from './ArtifactsPanel'
 import { SaveMemoryDialog } from './SaveMemoryDialog'
 import { StepItem } from './StepItem'
@@ -24,14 +28,16 @@ interface Props {
   runId: string
   /** Where a re-run should open: the factory's Run tab or History. */
   origin: 'factory' | 'history'
+  /** A step path (or `input`) to open and scroll to, e.g. from a search hit. */
+  focusPath?: string
 }
 
-function RunBody({ run, gates, origin }: { run: Run; gates: Record<string, 'before' | 'after'>; origin: Props['origin'] }) {
+function RunBody({ run, gates, origin, focusPath }: { run: Run; gates: Record<string, 'before' | 'after'>; origin: Props['origin']; focusPath?: string }) {
   const active = isActiveStatus(run.status)
   const now = useNow(active)
   const [toggled, setToggled] = useState<Record<string, boolean>>({})
   const [memoryStep, setMemoryStep] = useState<StepRun | null>(null)
-  const [busy, setBusy] = useState<'cancel' | 'rerun' | 'export'>()
+  const [busy, setBusy] = useState<'cancel' | 'rerun' | 'resume' | 'export'>()
   const [showInput, setShowInput] = useState(false)
 
   const timeline = useMemo(() => buildTimeline(run), [run])
@@ -39,7 +45,31 @@ function RunBody({ run, gates, origin }: { run: Run; gates: Record<string, 'befo
   const lastSucceeded = run.status === 'succeeded' ? [...flat].reverse().find((s) => s.status === 'succeeded')?.path : undefined
   const awaiting = flat.filter((s) => s.status === 'awaiting-approval').length
   const usage = totalUsage(run)
-  const providers = providersUsed(run)
+  const models = modelLabelsUsed(run)
+  const trigger = triggerBadge(run.trigger)
+  const budget = budgetProgress(run.factory.budget, usage)
+  const budgetFailed = isBudgetExceeded(run)
+  const openAt = (runId: string): void => {
+    if (origin === 'history') navigate({ page: 'history', runId })
+    else openRun(run.factoryId, runId)
+  }
+
+  // Jump to a step (from a search hit): open it, reveal the task for `input`, and bring it into view once.
+  useEffect(() => {
+    if (!focusPath) return
+    if (focusPath === 'input') {
+      setShowInput(true)
+      return
+    }
+    setToggled((t) => ({ ...t, [focusPath]: true }))
+    const id = window.requestAnimationFrame(() => {
+      const el = [...document.querySelectorAll<HTMLElement>('[data-step-path]')].find((e) => e.dataset.stepPath === focusPath)
+      el?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+      el?.classList.add('is-flash')
+      window.setTimeout(() => el?.classList.remove('is-flash'), 1800)
+    })
+    return () => window.cancelAnimationFrame(id)
+  }, [focusPath])
 
   const isOpen = (step: StepRun): boolean =>
     toggled[step.path] ??
@@ -62,6 +92,7 @@ function RunBody({ run, gates, origin }: { run: Run; gates: Record<string, 'befo
         <div className="run__title-row">
           <h2 className="run__title truncate">{run.factoryName}</h2>
           <StatusPill status={run.status} />
+          {trigger ? <Badge icon={trigger.icon} tone="info" title={`Started by: ${trigger.label.toLowerCase()}`}>{trigger.label}</Badge> : null}
           <span className="spacer" />
           {active ? (
             <Button
@@ -74,16 +105,36 @@ function RunBody({ run, gates, origin }: { run: Run; gates: Record<string, 'befo
             </Button>
           ) : (
             <>
+              {canResume(run) ? (
+                <Button
+                  variant="primary"
+                  icon="skip"
+                  loading={busy === 'resume'}
+                  disabled={busy === 'rerun'}
+                  onClick={() =>
+                    void guard(
+                      'resume',
+                      async () => {
+                        const { runId } = await api.runs.resume(run.id)
+                        openAt(runId)
+                      },
+                      'Could not resume'
+                    )
+                  }
+                >
+                  Resume from failed step
+                </Button>
+              ) : null}
               <Button
                 icon="refresh"
                 loading={busy === 'rerun'}
+                disabled={busy === 'resume'}
                 onClick={() =>
                   void guard(
                     'rerun',
                     async () => {
                       const { runId } = await api.runs.rerun(run.id)
-                      if (origin === 'history') navigate({ page: 'history', runId })
-                      else openRun(run.factoryId, runId)
+                      openAt(runId)
                     },
                     'Could not re-run'
                   )
@@ -110,14 +161,33 @@ function RunBody({ run, gates, origin }: { run: Run; gates: Record<string, 'befo
             </>
           )}
         </div>
+        {!active && canResume(run) ? (
+          <p className="run__hint">
+            <strong>Resume</strong> keeps the steps that already finished and continues from the first unfinished one. <strong>Re-run</strong> starts over from the first step with the same task.
+          </p>
+        ) : null}
+        {run.resumedFrom ? (
+          <p className="run__hint">
+            <Icon name="skip" size={13} /> Resumed from{' '}
+            <Link to={origin === 'history' ? { page: 'history', runId: run.resumedFrom } : { page: 'factory', id: run.factoryId, tab: 'run', runId: run.resumedFrom }}>the original run</Link>
+            ; steps that had already finished were reused.
+          </p>
+        ) : null}
         <dl className="run__stats">
           <div><dt>Started</dt><dd>{formatDateTime(run.startedAt)}</dd></div>
           <div><dt>Duration</dt><dd className="mono">{formatDuration(runDurationMs(run, now))}</dd></div>
           <div><dt>Tokens</dt><dd className="mono">{formatUsage(usage)}</dd></div>
+          <div><dt>Cost</dt><dd className="mono"><CostLabel usage={usage} fallback="—" /></dd></div>
           <div>
-            <dt>Provider</dt>
-            <dd>{providers.length > 0 ? providers.map((p) => <Badge key={p} icon="sparkles">{p}</Badge>) : <span className="faint">–</span>}</dd>
+            <dt>Models</dt>
+            <dd>{models.length > 0 ? models.map((m) => <Badge key={m} icon="sparkles">{m}</Badge>) : <span className="faint">–</span>}</dd>
           </div>
+          {budget ? (
+            <div className="run__budget">
+              <dt>Budget</dt>
+              <dd><BudgetMeter progress={budget} /></dd>
+            </div>
+          ) : null}
         </dl>
         <div>
           <button type="button" className="link-button" aria-expanded={showInput} onClick={() => setShowInput((s) => !s)}>
@@ -130,7 +200,11 @@ function RunBody({ run, gates, origin }: { run: Run; gates: Record<string, 'befo
       {run.error ? (
         <div className={`callout ${run.status === 'failed' ? 'callout--error' : 'callout--warning'}`} role="alert">
           <Icon name={run.status === 'failed' ? 'errorCircle' : 'ban'} size={16} />
-          <div className="callout__body"><div className="callout__title">Run {run.status === 'cancelled' ? 'cancelled' : 'failed'}</div>{run.error}</div>
+          <div className="callout__body">
+            <div className="callout__title">{budgetFailed ? 'Budget exceeded' : `Run ${run.status === 'cancelled' ? 'cancelled' : 'failed'}`}</div>
+            {budgetFailed ? run.error.replace(/^budget exceeded:?\s*/i, '') : run.error}
+            {budgetFailed ? <p className="faint">The run stopped to keep spending under the factory budget. Raise it on the Design tab, then resume.</p> : null}
+          </div>
         </div>
       ) : null}
       {awaiting > 0 ? (
@@ -148,6 +222,7 @@ function RunBody({ run, gates, origin }: { run: Run; gates: Record<string, 'befo
           <StepItem
             key={node.stepRun.path}
             runId={run.id}
+            projectPath={run.factory.context.projectPath}
             node={node}
             gates={gates}
             now={now}
@@ -165,9 +240,9 @@ function RunBody({ run, gates, origin }: { run: Run; gates: Record<string, 'befo
 }
 
 /** Live (or historical) view of one run, rebuilt from the event-driven store. */
-export function RunConsole({ runId, origin }: Props) {
+export function RunConsole({ runId, origin, focusPath }: Props) {
   const { live, load, retry } = useLiveRun(runId)
-  if (live) return <RunBody run={live.run} gates={live.gates} origin={origin} />
+  if (live) return <RunBody run={live.run} gates={live.gates} origin={origin} focusPath={focusPath} />
   if (load?.status === 'error') return <ErrorState title="Could not load this run" message={load.message} onRetry={retry} />
   if (load?.status === 'missing') {
     return <EmptyState icon="history" title="Run not found" description="It may have been deleted or pruned from history." />

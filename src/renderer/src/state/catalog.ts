@@ -1,7 +1,7 @@
-import { create } from 'zustand'
 import type { AppInfo, Factory, ProviderView, Settings } from '@shared/domain'
 import { api } from '@/api'
 import { errorMessage } from '@/lib/errors'
+import { hotStore } from './hot'
 
 export type LoadState = 'idle' | 'loading' | 'ready' | 'error'
 
@@ -31,7 +31,7 @@ export function sortFactories(factories: readonly Factory[]): Factory[] {
   return [...factories].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt)
 }
 
-export const useCatalog = create<CatalogState>((set, get) => {
+export const useCatalog = hotStore<CatalogState>(import.meta.hot, 'catalog', (set, get) => {
   async function load<K extends 'factories' | 'providers' | 'settings'>(
     key: K,
     fetcher: () => Promise<CatalogState[K]['data']>

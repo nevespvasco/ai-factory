@@ -1,4 +1,4 @@
-import type { Usage } from '@shared/domain'
+import { formatUsd, type Usage } from '@shared/domain'
 
 export function formatDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return '–'
@@ -60,4 +60,17 @@ export function excerpt(text: string, max = 90): string {
 
 export function pluralize(count: number, singular: string, plural = `${singular}s`): string {
   return `${count} ${count === 1 ? singular : plural}`
+}
+
+/** Tooltip for every cost figure: the number is a sum over priced steps only. */
+export const COST_TOOLTIP = 'Estimate; steps without pricing are not included'
+
+/** Estimated cost as text, or undefined when no step had pricing. */
+export function formatCost(usage: Pick<Usage, 'costUsd'> | undefined): string | undefined {
+  return usage?.costUsd === undefined ? undefined : formatUsd(usage.costUsd)
+}
+
+/** Whole-run total tokens. */
+export function totalTokens(usage: Pick<Usage, 'inputTokens' | 'outputTokens'>): number {
+  return usage.inputTokens + usage.outputTokens
 }

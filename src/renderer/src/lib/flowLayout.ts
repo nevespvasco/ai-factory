@@ -1,0 +1,367 @@
+import type { Step, StepKind } from '@shared/domain'
+import { describeCondition } from './condition'
+
+/**
+ * Pure layout for the read-only flow graph of a factory. Nothing here touches the DOM: it turns steps into
+ * boxes, nodes and polylines in a fixed coordinate space that the SVG view draws as-is.
+ *
+ *  - The main flow runs top to bottom through a single centre line.
+ *  - A loop is a box around its body with a back edge on the right (labelled with iterations / stop text).
+ *  - A parallel group is a fork bar, one branch per child side by side, and a join bar.
+ *  - A step with a `when` condition gets a small diamond (and label) on its incoming edge.
+ */
+
+export const FLOW = {
+  nodeW: 232,
+  nodeH: 52,
+  gapY: 46,
+  pad: 28,
+  branchW: 188,
+  branchGap: 22,
+  boxPad: 16,
+  headerH: 28,
+  /** Room to the right of a loop body for the back edge and its label. */
+  backMargin: 112,
+  bar: 8,
+  terminal: { w: 64, h: 24 }
+} as const
+
+export interface Pt {
+  x: number
+  y: number
+}
+
+export interface FlowNode {
+  id: string
+  /** Id of the step this node represents; undefined for Start / End. */
+  stepId?: string
+  kind: StepKind | 'start' | 'end' | 'fork' | 'join'
+  title: string
+  subtitle?: string
+  x: number
+  y: number
+  w: number
+  h: number
+  disabled: boolean
+  /** Clickable (selects the step in the editor). */
+  selectable: boolean
+  /** Full text for the tooltip / accessible name. */
+  fullTitle: string
+}
+
+export interface FlowEdge {
+  id: string
+  points: Pt[]
+  kind: 'flow' | 'fork' | 'join' | 'back'
+  /** Back edges: text drawn next to the edge. */
+  label?: string[]
+  labelAt?: Pt
+  arrow: boolean
+}
+
+export interface FlowBox {
+  id: string
+  stepId: string
+  kind: 'loop' | 'parallel'
+  title: string
+  subtitle: string
+  x: number
+  y: number
+  w: number
+  h: number
+  disabled: boolean
+}
+
+export interface FlowBadge {
+  id: string
+  stepId: string
+  /** Diamond centre. */
+  x: number
+  y: number
+  label: string
+  fullLabel: string
+  /** Where the label starts, to the right of the diamond. */
+  maxChars: number
+}
+
+export interface FlowLayout {
+  width: number
+  height: number
+  nodes: FlowNode[]
+  edges: FlowEdge[]
+  boxes: FlowBox[]
+  badges: FlowBadge[]
+}
+
+export function truncateText(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length > max ? `${flat.slice(0, Math.max(1, max - 1)).trimEnd()}…` : flat
+}
+
+const KIND_LABEL: Record<StepKind, string> = {
+  plan: 'Plan',
+  generate: 'Generate',
+  review: 'Review',
+  refine: 'Refine',
+  test: 'Test',
+  document: 'Document',
+  custom: 'Custom',
+  loop: 'Loop',
+  command: 'Command',
+  parallel: 'Parallel'
+}
+
+interface Block {
+  /** Width of the block itself. */
+  width: number
+  /** How far it extends left of the common centre line. */
+  left: number
+  /** Lay out with its top at `y`, on the centre line `cx`. */
+  place(cx: number, y: number): Placed
+}
+
+interface Placed {
+  entry: Pt
+  exit: Pt
+  bottom: number
+}
+
+export function layoutFlow(steps: readonly Step[]): FlowLayout {
+  const nodes: FlowNode[] = []
+  const edges: FlowEdge[] = []
+  const boxes: FlowBox[] = []
+  const badges: FlowBadge[] = []
+  let edgeSeq = 0
+  const edge = (points: Pt[], kind: FlowEdge['kind'], extra: Partial<FlowEdge> = {}): void => {
+    edges.push({ id: `e${edgeSeq++}`, points, kind, arrow: true, ...extra })
+  }
+
+  const labelOfSource = (source: string): string => {
+    const found = steps.flatMap((s) => [s, ...(s.steps ?? [])]).find((s) => s.id === source)
+    return found ? found.title : source
+  }
+
+  const stepNode = (step: Step, cx: number, y: number, w: number, disabled: boolean): FlowNode => {
+    const subtitle =
+      step.kind === 'command'
+        ? `$ ${truncateText((step.command ?? '').split('\n')[0] ?? '', 30) || '(no command)'}`
+        : `${KIND_LABEL[step.kind]}${step.gate !== 'none' ? ` · gate ${step.gate}` : ''}`
+    return {
+      id: `n:${step.id}`,
+      stepId: step.id,
+      kind: step.kind,
+      title: truncateText(step.title, w >= FLOW.nodeW ? 26 : 20),
+      subtitle,
+      x: cx - w / 2,
+      y,
+      w,
+      h: FLOW.nodeH,
+      disabled,
+      selectable: true,
+      fullTitle: step.title
+    }
+  }
+
+  const addBadge = (step: Step, cx: number, y: number, maxChars: number): void => {
+    if (!step.when) return
+    const full = describeCondition(step.when, labelOfSource)
+    badges.push({ id: `b:${step.id}`, stepId: step.id, x: cx, y, label: truncateText(full, maxChars), fullLabel: full, maxChars })
+  }
+
+  const leafBlock = (step: Step): Block => ({
+    width: FLOW.nodeW,
+    left: FLOW.nodeW / 2,
+    place: (cx, y) => {
+      const node = stepNode(step, cx, y, FLOW.nodeW, step.disabled)
+      nodes.push(node)
+      addBadge(step, cx, y - FLOW.gapY / 2, 34)
+      return { entry: { x: cx, y }, exit: { x: cx, y: y + node.h }, bottom: y + node.h }
+    }
+  })
+
+  const loopBlock = (step: Step): Block => {
+    const body = step.steps ?? []
+    const width = FLOW.nodeW + 2 * FLOW.boxPad + FLOW.backMargin
+    return {
+      width,
+      left: FLOW.nodeW / 2 + FLOW.boxPad,
+      place: (cx, y) => {
+        const left = cx - FLOW.nodeW / 2 - FLOW.boxPad
+        const subtitle = `up to ${step.maxIterations ?? 3}×${step.stopWhen ? ` · until “${truncateText(step.stopWhen, 16)}”` : ''}`
+        let cursor = y + FLOW.headerH + 24
+        const bodyNodes: FlowNode[] = []
+        const innerGap = 34
+        if (body.length === 0) cursor += 30
+        body.forEach((child, i) => {
+          const node = stepNode(child, cx, cursor, FLOW.nodeW, step.disabled || child.disabled)
+          nodes.push(node)
+          addBadge(child, cx, cursor - 13, 30)
+          if (i > 0) {
+            const prev = bodyNodes[i - 1] as FlowNode
+            edge([{ x: cx, y: prev.y + prev.h }, { x: cx, y: cursor }], 'flow')
+          }
+          bodyNodes.push(node)
+          cursor += node.h + innerGap
+        })
+        const bottomOfBody = body.length > 0 ? cursor - innerGap : cursor
+        const boxBottom = bottomOfBody + FLOW.boxPad
+        boxes.push({
+          id: `box:${step.id}`,
+          stepId: step.id,
+          kind: 'loop',
+          title: step.title,
+          subtitle,
+          x: left,
+          y,
+          w: width,
+          h: boxBottom - y,
+          disabled: step.disabled
+        })
+        const first = bodyNodes[0]
+        const last = bodyNodes[bodyNodes.length - 1]
+        if (first && last) {
+          const right = cx + FLOW.nodeW / 2
+          const farX = right + 30
+          const startY = last.y + last.h * 0.7
+          const endY = first.y + first.h * 0.3
+          edge(
+            [{ x: right, y: startY }, { x: farX, y: startY }, { x: farX, y: endY }, { x: right, y: endY }],
+            'back',
+            {
+              label: [`up to ${step.maxIterations ?? 3}×`, ...(step.stopWhen ? [`stop: ${truncateText(step.stopWhen, 14)}`] : [])],
+              labelAt: { x: farX + 8, y: (startY + endY) / 2 - (step.stopWhen ? 4 : 0) }
+            }
+          )
+        }
+        const entryY = first ? first.y : y
+        const exitY = last ? last.y + last.h : boxBottom
+        return { entry: { x: cx, y: entryY }, exit: { x: cx, y: exitY }, bottom: boxBottom }
+      }
+    }
+  }
+
+  const parallelBlock = (step: Step): Block => {
+    const children = step.steps ?? []
+    const n = Math.max(1, children.length)
+    const width = n * FLOW.branchW + (n - 1) * FLOW.branchGap + 2 * FLOW.boxPad
+    return {
+      width,
+      left: width / 2,
+      place: (cx, y) => {
+        const forkY = y + FLOW.headerH + 8
+        const childY = forkY + FLOW.bar + 40
+        const rowW = n * FLOW.branchW + (n - 1) * FLOW.branchGap
+        const rowLeft = cx - rowW / 2
+        const centers = Array.from({ length: n }, (_, i) => rowLeft + FLOW.branchW / 2 + i * (FLOW.branchW + FLOW.branchGap))
+        const barLeft = (centers[0] as number) - 16
+        const barRight = (centers[n - 1] as number) + 16
+        const disabled = step.disabled
+        nodes.push({
+          id: `fork:${step.id}`,
+          kind: 'fork',
+          title: '',
+          x: barLeft,
+          y: forkY,
+          w: barRight - barLeft,
+          h: FLOW.bar,
+          disabled,
+          selectable: false,
+          fullTitle: `Fork: ${step.title}`
+        })
+        let rowBottom = childY + 30
+        if (children.length === 0) {
+          // Empty group: just the fork and join bars.
+          rowBottom = childY
+        }
+        children.forEach((child, i) => {
+          const cxChild = centers[i] as number
+          const node = stepNode(child, cxChild, childY, FLOW.branchW, disabled || child.disabled)
+          nodes.push(node)
+          addBadge(child, cxChild, childY - 16, 18)
+          edge([{ x: cxChild, y: forkY + FLOW.bar }, { x: cxChild, y: childY }], 'fork')
+          rowBottom = Math.max(rowBottom, childY + node.h)
+        })
+        const joinY = rowBottom + 40
+        nodes.push({
+          id: `join:${step.id}`,
+          kind: 'join',
+          title: '',
+          x: barLeft,
+          y: joinY,
+          w: barRight - barLeft,
+          h: FLOW.bar,
+          disabled,
+          selectable: false,
+          fullTitle: `Join: ${step.title}`
+        })
+        children.forEach((_, i) => {
+          const cxChild = centers[i] as number
+          edge([{ x: cxChild, y: childY + FLOW.nodeH }, { x: cxChild, y: joinY }], 'join')
+        })
+        const boxBottom = joinY + FLOW.bar + 10
+        boxes.push({
+          id: `box:${step.id}`,
+          stepId: step.id,
+          kind: 'parallel',
+          title: step.title,
+          subtitle: `${children.length} in parallel`,
+          x: cx - width / 2,
+          y,
+          w: width,
+          h: boxBottom - y,
+          disabled
+        })
+        return { entry: { x: cx, y: forkY }, exit: { x: cx, y: joinY + FLOW.bar }, bottom: boxBottom }
+      }
+    }
+  }
+
+  const blocks = steps.map((step) => (step.kind === 'loop' ? loopBlock(step) : step.kind === 'parallel' ? parallelBlock(step) : leafBlock(step)))
+  // Loops reach further right than left (back-edge margin), so the shared centre line sits at the widest left extent.
+  const cx = FLOW.pad + Math.max(FLOW.nodeW / 2, ...blocks.map((b) => b.left))
+
+  const start: FlowNode = {
+    id: 'start',
+    kind: 'start',
+    title: 'Start',
+    x: cx - FLOW.terminal.w / 2,
+    y: FLOW.pad,
+    w: FLOW.terminal.w,
+    h: FLOW.terminal.h,
+    disabled: false,
+    selectable: false,
+    fullTitle: 'Start'
+  }
+  nodes.push(start)
+  let previousExit: Pt = { x: cx, y: start.y + start.h }
+  let y = start.y + start.h + FLOW.gapY
+  for (const block of blocks) {
+    const placed = block.place(cx, y)
+    edge([previousExit, placed.entry], 'flow')
+    previousExit = placed.exit
+    y = placed.bottom + FLOW.gapY
+  }
+  const end: FlowNode = {
+    id: 'end',
+    kind: 'end',
+    title: 'End',
+    x: cx - FLOW.terminal.w / 2,
+    y,
+    w: FLOW.terminal.w,
+    h: FLOW.terminal.h,
+    disabled: false,
+    selectable: false,
+    fullTitle: 'End'
+  }
+  nodes.push(end)
+  edge([previousExit, { x: cx, y: end.y }], 'flow')
+
+  const right = Math.max(
+    cx + FLOW.terminal.w / 2,
+    ...nodes.map((n) => n.x + n.w),
+    ...boxes.map((b) => b.x + b.w),
+    ...badges.map((b) => b.x + 16 + b.label.length * 6.2)
+  )
+  const width = right + FLOW.pad
+  return { width, height: end.y + end.h + FLOW.pad, nodes, edges, boxes, badges }
+}
