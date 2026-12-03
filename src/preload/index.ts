@@ -19,7 +19,7 @@ function subscribe<T>(channel: string, listener: (payload: T) => void): () => vo
 
 /** Explicitly typed against `FactoryApi`, so a missing or mistyped method fails the build. */
 const api: FactoryApi = {
-  app: { info: () => call('app.info') },
+  app: { info: () => call('app.info'), doctor: () => call('app.doctor') },
   factories: {
     list: () => call('factories.list'),
     get: (id) => call('factories.get', id),
@@ -51,6 +51,8 @@ const api: FactoryApi = {
     delete: (runId) => call('runs.delete', runId),
     active: () => call('runs.active'),
     rerun: (runId) => call('runs.rerun', runId),
+    resume: (runId) => call('runs.resume', runId),
+    search: (query, limit) => call('runs.search', query, limit),
     exportToFile: (runId) => call('runs.exportToFile', runId),
     artifacts: (runId, path) => call('runs.artifacts', runId, path),
     applyArtifact: (runId, artifact) => call('runs.applyArtifact', runId, artifact)
@@ -65,8 +67,16 @@ const api: FactoryApi = {
     pickDirectory: () => call('project.pickDirectory'),
     tree: (projectPath, depth) => call('project.tree', projectPath, depth),
     previewContext: (projectPath, context) => call('project.previewContext', projectPath, context),
-    openInFileManager: (path) => call('project.openInFileManager', path)
+    openInFileManager: (path) => call('project.openInFileManager', path),
+    readFile: (projectPath, file) => call('project.readFile', projectPath, file)
   },
+  git: {
+    status: (projectPath) => call('git.status', projectPath),
+    diff: (projectPath, file) => call('git.diff', projectPath, file),
+    createBranch: (projectPath, name) => call('git.createBranch', projectPath, name),
+    commit: (options) => call('git.commit', options)
+  },
+  scheduler: { list: () => call('scheduler.list') },
   settings: {
     get: () => call('settings.get'),
     set: (patch) => call('settings.set', patch)

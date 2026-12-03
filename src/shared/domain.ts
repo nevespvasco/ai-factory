@@ -19,6 +19,12 @@ export const SCHEMA_VERSION = 1
 export const ProviderKindSchema = z.enum(['anthropic-api', 'openai-compatible', 'cli'])
 export type ProviderKind = z.infer<typeof ProviderKindSchema>
 
+export const PriceSchema = z.object({
+  inputPerMTok: z.number().min(0),
+  outputPerMTok: z.number().min(0)
+})
+export type Price = z.infer<typeof PriceSchema>
+
 /**
  * A configured AI backend. Secrets (API keys) are NEVER part of this object; they live in the
  * OS-backed secret store keyed by `id` and are surfaced to the UI only as `hasSecret`.
@@ -48,6 +54,8 @@ export const ProviderConfigSchema = z.object({
   promptVia: z.enum(['stdin', 'arg']).default('stdin'),
   /** CLI providers: timeout in seconds (0 = none). */
   timeoutSec: z.number().int().min(0).default(900),
+  /** Price list in USD per million tokens, keyed by model id. `*` is the fallback for any model. Empty = unpriced. */
+  pricing: z.record(z.string(), PriceSchema).optional(),
   /** Shipped preset (can be edited but not deleted). */
   builtin: z.boolean().default(false)
 })
@@ -77,13 +85,27 @@ export const StepKindSchema = z.enum([
   'test',
   'document',
   'custom',
-  'loop'
+  'loop',
+  /** Runs `command` in the project folder instead of calling a model. Always needs approval unless the factory trusts commands. */
+  'command',
+  /** Runs its child `steps` concurrently. Does not nest. */
+  'parallel'
 ])
 export type StepKind = z.infer<typeof StepKindSchema>
 
 /** Human-in-the-loop gate: pause before running, or after producing output (to approve/edit it). */
 export const GateSchema = z.enum(['none', 'before', 'after'])
 export type Gate = z.infer<typeof GateSchema>
+
+/** Run a step only when a previous output matches. A false condition skips the step (it does not fail the run). */
+export const ConditionSchema = z.object({
+  /** `previous` or the id of an earlier step. */
+  source: z.string().min(1).default('previous'),
+  op: z.enum(['contains', 'not-contains', 'matches']).default('contains'),
+  /** Plain text (case-insensitive) or, for `matches`, a regular expression source. */
+  value: z.string().default('')
+})
+export type Condition = z.infer<typeof ConditionSchema>
 
 const BaseStepSchema = z.object({
   id: z.string().min(1),
@@ -101,7 +123,15 @@ const BaseStepSchema = z.object({
   /** Append (a truncated copy of) the output to the factory's memory when the step succeeds. */
   remember: z.boolean().default(false),
   /** Skip the step (without failing the run). */
-  disabled: z.boolean().default(false)
+  disabled: z.boolean().default(false),
+  /** Skip the step unless this holds. */
+  when: ConditionSchema.optional(),
+  /** Command steps: shell command, run with `sh -c` in the project folder. NOT templated, so model output can never inject into it. */
+  command: z.string().optional(),
+  /** Command steps: a non-zero exit code is recorded in the output instead of failing the run (for test → fix loops). */
+  allowFailure: z.boolean().optional(),
+  /** Command steps: seconds before the process group is killed (default 300). */
+  timeoutSec: z.number().int().min(1).max(3600).optional()
 })
 
 export interface Step extends z.infer<typeof BaseStepSchema> {
@@ -109,7 +139,7 @@ export interface Step extends z.infer<typeof BaseStepSchema> {
   maxIterations?: number
   /** Loop steps only: stop early when any body output contains this text (case-insensitive). */
   stopWhen?: string
-  /** Loop steps only: the body, run in order every iteration. Loops do not nest. */
+  /** Loop steps: the body, run in order every iteration. Parallel steps: the children, run concurrently. Neither nests. */
   steps?: Step[]
 }
 
@@ -134,6 +164,26 @@ export const ContextConfigSchema = z.object({
 })
 export type ContextConfig = z.infer<typeof ContextConfigSchema>
 
+export const BudgetSchema = z.object({
+  /** Stop the run (as failed) once its estimated cost exceeds this. Needs provider pricing. */
+  maxCostUsd: z.number().positive().optional(),
+  /** Stop the run once total tokens exceed this. */
+  maxTokens: z.number().int().positive().optional()
+})
+export type Budget = z.infer<typeof BudgetSchema>
+
+export const ScheduleSchema = z.object({
+  enabled: z.boolean().default(false),
+  kind: z.enum(['interval', 'daily']).default('daily'),
+  /** `interval`: minutes between runs (5 – 10080). */
+  everyMinutes: z.number().int().min(5).max(10_080).optional(),
+  /** `daily`: local time `HH:MM`. */
+  at: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
+  /** Task text used for every scheduled run. */
+  input: z.string().default('')
+})
+export type Schedule = z.infer<typeof ScheduleSchema>
+
 export const FactorySchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
@@ -152,6 +202,11 @@ export const FactorySchema = z.object({
   /** Placeholder shown in the task box when running. */
   inputHint: z.string().default(''),
   steps: z.array(StepSchema).default([]),
+  budget: BudgetSchema.optional(),
+  /** Command steps run without asking first. Never imported: a freshly imported factory always starts untrusted. */
+  trustCommands: z.boolean().optional(),
+  /** Runs while the app is open. Imports always start with the schedule disabled. */
+  schedule: ScheduleSchema.optional(),
   createdAt: z.number(),
   updatedAt: z.number(),
   pinned: z.boolean().default(false)
@@ -203,6 +258,8 @@ export type StepRunStatus =
 export interface Usage {
   inputTokens: number
   outputTokens: number
+  /** Estimated USD. Undefined when no step had pricing; steps without pricing are left out of the sum. */
+  costUsd?: number
 }
 
 export interface StepRun {
@@ -225,7 +282,17 @@ export interface StepRun {
   startedAt?: number
   finishedAt?: number
   usage?: Usage
+  /** Why a step was skipped (`when` was false, or it was disabled). */
+  skipReason?: string
+  /** Command steps: the command that ran (audit trail). */
+  command?: string
+  /** Command steps: process exit code (null if killed). */
+  exitCode?: number | null
+  /** How many times a reviewer rejected the output and asked for a retry. */
+  retries?: number
 }
+
+export type RunTrigger = 'manual' | 'rerun' | 'resume' | 'schedule'
 
 export interface Run {
   id: string
@@ -240,12 +307,22 @@ export interface Run {
   usage: Usage
   /** Frozen copy of the factory at start so history stays reproducible. */
   factory: Factory
+  trigger?: RunTrigger
+  /** For `resume`: the run whose finished steps were reused. */
+  resumedFrom?: string
 }
 
 export type RunSummary = Pick<
   Run,
   'id' | 'factoryId' | 'factoryName' | 'status' | 'startedAt' | 'finishedAt' | 'usage'
-> & { input: string; stepCount: number; failedStep?: string }
+> & {
+  input: string
+  stepCount: number
+  failedStep?: string
+  /** Distinct `Provider · model` labels used by the run's steps (empty while nothing has started). */
+  models: string[]
+  trigger?: RunTrigger
+}
 
 /** Append-only audit trail entries. `seq` is gap-free per run; ephemeral `step.delta`s share the seq of the event before them. */
 export type RunEvent = { seq: number; ts: number; runId: string } & (
@@ -254,9 +331,10 @@ export type RunEvent = { seq: number; ts: number; runId: string } & (
   | { type: 'step.delta'; path: string; text: string }
   | { type: 'step.finished'; step: StepRun }
   | { type: 'approval.requested'; path: string; gate: 'before' | 'after'; step: StepRun }
-  | { type: 'approval.resolved'; path: string; action: 'approve' | 'reject'; edited: boolean }
+  | { type: 'approval.resolved'; path: string; action: 'approve' | 'reject'; edited: boolean; reason?: string; retry?: boolean }
   | { type: 'memory.saved'; entryId: string; path: string }
   | { type: 'artifact.applied'; file: string; bytes: number }
+  | { type: 'git.committed'; sha: string; files: string[]; message: string }
   | { type: 'run.finished'; status: RunStatus; error?: string; usage: Usage }
 )
 
@@ -301,7 +379,9 @@ export const SettingsSchema = z.object({
   memoryBudgetChars: z.number().int().min(0).max(100_000).default(8_000),
   /** Runs kept in history (oldest pruned). 0 = unlimited. */
   maxRunsKept: z.number().int().min(0).default(500),
-  uiScale: z.number().min(0.8).max(1.5).default(1)
+  uiScale: z.number().min(0.8).max(1.5).default(1),
+  /** Master switch for scheduled runs (they only fire while the app is open). */
+  schedulerEnabled: z.boolean().default(true)
 })
 export type Settings = z.infer<typeof SettingsSchema>
 
@@ -325,12 +405,73 @@ export interface ContextPreview {
   truncated: boolean
 }
 
+export interface GitStatus {
+  isRepo: boolean
+  branch?: string
+  /** Short commit hash of HEAD (absent in an empty repo). */
+  head?: string
+  /** Changed files (porcelain status code + path relative to the project root). */
+  changes: { path: string; code: string }[]
+  ahead?: number
+  behind?: number
+}
+
+export interface FileContent {
+  exists: boolean
+  content?: string
+  binary?: boolean
+  truncated?: boolean
+}
+
+export interface RunSearchHit {
+  run: RunSummary
+  /** `input` or the step path whose prompt/output matched. */
+  where: string
+  title: string
+  snippet: string
+}
+
+export interface DoctorCheck {
+  id: string
+  label: string
+  status: 'ok' | 'warn' | 'fail'
+  detail: string
+  /** A short, actionable next step. */
+  fix?: string
+}
+
+export interface ScheduleInfo {
+  factoryId: string
+  factoryName: string
+  schedule: Schedule
+  /** Epoch ms of the next planned run (absent when the scheduler or the schedule is off). */
+  nextRunAt?: number
+  lastRunAt?: number
+  lastRunId?: string
+}
+
 export interface AppInfo {
   version: string
   platform: 'linux' | 'darwin' | 'win32' | string
   /** How provider secrets are protected on this machine. */
   secretBackend: 'os-keychain' | 'basic-text' | 'unavailable'
   dataDir: string
+}
+
+export function costOf(usage: Pick<Usage, 'inputTokens' | 'outputTokens'>, price: Price | undefined): number | undefined {
+  if (!price) return undefined
+  return (usage.inputTokens * price.inputPerMTok + usage.outputTokens * price.outputPerMTok) / 1_000_000
+}
+
+/** Price for a model: exact match first, then the provider's `*` fallback. */
+export function priceFor(pricing: Record<string, Price> | undefined, model: string | undefined): Price | undefined {
+  if (!pricing) return undefined
+  return (model && pricing[model]) || pricing['*'] || undefined
+}
+
+export function formatUsd(value: number): string {
+  if (value === 0) return '$0'
+  return value < 0.01 ? `<$0.01` : `$${value.toFixed(value < 1 ? 3 : 2)}`
 }
 
 /** Rough token estimate (≈4 chars per token). Good enough for budgeting and display. */

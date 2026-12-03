@@ -10,7 +10,10 @@ import type {
   Artifact,
   ContextConfig,
   ContextPreview,
+  DoctorCheck,
   Factory,
+  FileContent,
+  GitStatus,
   FactoryTemplate,
   MemoryEntry,
   ProviderConfig,
@@ -18,7 +21,9 @@ import type {
   ProviderView,
   Run,
   RunEvent,
+  RunSearchHit,
   RunSummary,
+  ScheduleInfo,
   Settings,
   Step,
   TreeNode
@@ -26,7 +31,11 @@ import type {
 
 export type ApprovalDecision =
   | { action: 'approve'; editedOutput?: string }
-  | { action: 'reject'; reason?: string }
+  /**
+   * `retry` (after-gates only): instead of stopping the run, re-run the step with the reviewer's
+   * `reason` as `{{feedback}}` and the rejected output as `{{rejected}}` (max 5 retries per step).
+   */
+  | { action: 'reject'; reason?: string; retry?: boolean }
 
 export interface StartRunOptions {
   factoryId: string
@@ -53,6 +62,8 @@ export interface BreakdownRequest {
 export interface FactoryApi {
   app: {
     info(): Promise<AppInfo>
+    /** Setup checklist: providers, CLIs on PATH, git, secret storage. */
+    doctor(): Promise<DoctorCheck[]>
   }
 
   factories: {
@@ -100,6 +111,10 @@ export interface FactoryApi {
     active(): Promise<RunSummary[]>
     /** Copies the run (input, factory snapshot) into a new run. */
     rerun(runId: string): Promise<{ runId: string }>
+    /** Starts a new run that reuses the finished steps of a failed/cancelled run and continues from the first unfinished one. */
+    resume(runId: string): Promise<{ runId: string }>
+    /** Full-text search over inputs, prompts and outputs of finished runs. */
+    search(query: string, limit?: number): Promise<RunSearchHit[]>
     exportToFile(runId: string): Promise<string | null>
     /** Code blocks the model proposed for a file, extracted from a step's output. */
     artifacts(runId: string, path: string): Promise<Artifact[]>
@@ -124,6 +139,22 @@ export interface FactoryApi {
     /** Renders the `{{files}}` block exactly as the engine would, for the context inspector. */
     previewContext(projectPath: string, context: ContextConfig): Promise<ContextPreview>
     openInFileManager(path: string): Promise<void>
+    /** Reads one file inside the project (confined to the root, size-capped). Used for diffs. */
+    readFile(projectPath: string, file: string): Promise<FileContent>
+  }
+
+  git: {
+    status(projectPath: string): Promise<GitStatus>
+    /** Unified diff of the working tree (optionally one file). Empty string when clean. */
+    diff(projectPath: string, file?: string): Promise<string>
+    /** Creates and checks out a new branch from HEAD. */
+    createBranch(projectPath: string, name: string): Promise<GitStatus>
+    /** Stages exactly `files` and commits them. Records `git.committed` on the run when `runId` is given. */
+    commit(options: { projectPath: string; message: string; files: string[]; runId?: string }): Promise<{ sha: string }>
+  }
+
+  scheduler: {
+    list(): Promise<ScheduleInfo[]>
   }
 
   settings: {
