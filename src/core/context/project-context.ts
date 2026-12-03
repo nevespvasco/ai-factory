@@ -1,0 +1,209 @@
+import { lstat, open, readdir, realpath } from 'node:fs/promises'
+import { basename, join, relative, sep } from 'node:path'
+import type { ContextConfig, ContextPreview, TreeNode } from '@shared/domain'
+import { languageFromPath } from '@shared/paths'
+import { AppError } from '../errors'
+
+export const DEFAULT_IGNORED_DIRS = new Set([
+  'node_modules', '.git', '.hg', '.svn', 'dist', 'build', 'out', 'target', '.next', '.nuxt',
+  '.svelte-kit', '.turbo', '.cache', '.venv', 'venv', '__pycache__', '.pytest_cache', '.mypy_cache',
+  'coverage', '.idea', '.gradle', 'vendor', 'Pods', '.terraform'
+])
+const IGNORED_FILES = new Set([
+  'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'Cargo.lock', 'poetry.lock',
+  'composer.lock', 'Gemfile.lock', '.DS_Store'
+])
+const BINARY_EXT = new Set([
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'icns', 'pdf', 'zip', 'gz', 'tgz', 'tar', 'bz2', '7z',
+  'woff', 'woff2', 'ttf', 'otf', 'eot', 'mp3', 'mp4', 'mov', 'wav', 'class', 'jar', 'so', 'dylib',
+  'dll', 'exe', 'o', 'a', 'wasm', 'bin', 'sqlite', 'db', 'dmg', 'AppImage', 'deb'
+])
+const MAX_FILE_BYTES = 256 * 1024
+const MAX_WALK_ENTRIES = 20_000
+
+/** Convert a simple glob (`*`, `**`, `?`) to a RegExp that matches `/`-separated relative paths. */
+export function globToRegExp(glob: string): RegExp {
+  let pattern = ''
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i] as string
+    if (c === '*') {
+      if (glob[i + 1] === '*') {
+        i++
+        if (glob[i + 1] === '/') {
+          i++
+          pattern += '(?:.*/)?'
+        } else pattern += '.*'
+      } else pattern += '[^/]*'
+    } else if (c === '?') pattern += '[^/]'
+    else pattern += c.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+  }
+  return new RegExp(`^${pattern}$`)
+}
+
+const hasGlob = (s: string) => /[*?]/.test(s)
+
+interface WalkedFile {
+  rel: string
+  size: number
+}
+
+/** Resolve the project root to a real path; fails clearly when it is not a directory. */
+async function resolveRoot(projectPath: string): Promise<string> {
+  try {
+    const root = await realpath(projectPath)
+    if (!(await lstat(root)).isDirectory()) throw new Error('not a directory')
+    return root
+  } catch {
+    throw new AppError(`Project folder not found or not a directory: ${projectPath}`, 'not-found')
+  }
+}
+
+async function walk(root: string, exclude: RegExp[]): Promise<{ files: WalkedFile[]; dirs: string[] }> {
+  const files: WalkedFile[] = []
+  const dirs: string[] = []
+  let count = 0
+  const visit = async (abs: string, rel: string): Promise<void> => {
+    const entries = await readdir(abs, { withFileTypes: true }).catch(() => [])
+    entries.sort((a, b) => a.name.localeCompare(b.name))
+    for (const entry of entries) {
+      if (++count > MAX_WALK_ENTRIES) return
+      const childRel = rel ? `${rel}/${entry.name}` : entry.name
+      if (exclude.some((re) => re.test(childRel) || re.test(entry.name))) continue
+      if (entry.isSymbolicLink()) continue // never follow links out of the project
+      if (entry.isDirectory()) {
+        if (DEFAULT_IGNORED_DIRS.has(entry.name)) continue
+        dirs.push(childRel)
+        await visit(join(abs, entry.name), childRel)
+      } else if (entry.isFile()) {
+        if (IGNORED_FILES.has(entry.name)) continue
+        const ext = entry.name.split('.').pop() ?? ''
+        if (BINARY_EXT.has(ext)) continue
+        const stat = await lstat(join(abs, entry.name)).catch(() => null)
+        if (stat) files.push({ rel: childRel, size: stat.size })
+      }
+    }
+  }
+  await visit(root, '')
+  return { files, dirs }
+}
+
+function renderTree(name: string, files: WalkedFile[], dirs: string[], limit = 400): string {
+  const paths = [...dirs.map((d) => `${d}/`), ...files.map((f) => f.rel)].sort()
+  const shown = paths.slice(0, limit)
+  const lines = shown.map((p) => {
+    const depth = p.replace(/\/$/, '').split('/').length - 1
+    return `${'  '.repeat(depth)}${basename(p.replace(/\/$/, ''))}${p.endsWith('/') ? '/' : ''}`
+  })
+  if (paths.length > limit) lines.push(`… ${paths.length - limit} more entries`)
+  return `${name}/\n${lines.map((l) => `  ${l}`).join('\n')}`
+}
+
+async function readTextFile(root: string, rel: string, maxBytes: number): Promise<string | null> {
+  const abs = join(root, ...rel.split('/'))
+  const real = await realpath(abs).catch(() => null)
+  if (!real || (real !== root && !real.startsWith(root + sep))) return null // symlink escape
+  const handle = await open(real, 'r').catch(() => null)
+  if (!handle) return null
+  try {
+    const buffer = Buffer.alloc(Math.min(maxBytes, MAX_FILE_BYTES))
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
+    const slice = buffer.subarray(0, bytesRead)
+    if (slice.subarray(0, 4096).includes(0)) return null // binary
+    return slice.toString('utf8')
+  } finally {
+    await handle.close()
+  }
+}
+
+function fenceFor(content: string): string {
+  const longest = Math.max(0, ...(content.match(/`+/g) ?? []).map((m) => m.length))
+  return '`'.repeat(Math.max(3, longest + 1))
+}
+
+/**
+ * Build the `{{files}}` block: a directory tree overview followed by selected files, capped at
+ * `maxBytes`. Used by the engine and by the UI context inspector so both see the same thing.
+ */
+export async function buildProjectContext(projectPath: string, config: ContextConfig): Promise<ContextPreview> {
+  const root = await resolveRoot(projectPath)
+  const exclude = config.exclude.map((p) => globToRegExp(p.replace(/\/+$/, '')))
+  const { files, dirs } = await walk(root, exclude)
+
+  const selected: WalkedFile[] = []
+  const seen = new Set<string>()
+  const add = (file: WalkedFile) => {
+    if (!seen.has(file.rel)) {
+      seen.add(file.rel)
+      selected.push(file)
+    }
+  }
+  for (const raw of config.include) {
+    const pattern = raw.trim().replace(/^\.\//, '').replace(/\/+$/, '')
+    if (!pattern) continue
+    if (hasGlob(pattern)) {
+      const re = globToRegExp(pattern)
+      files.filter((f) => re.test(f.rel)).forEach(add)
+    } else {
+      files.filter((f) => f.rel === pattern || f.rel.startsWith(`${pattern}/`)).forEach(add)
+    }
+  }
+
+  const parts: string[] = []
+  let bytes = 0
+  const push = (text: string) => {
+    parts.push(text)
+    bytes += Buffer.byteLength(text)
+  }
+  if (config.includeTree) push(`Project tree (${basename(root)}):\n${renderTree(basename(root), files, dirs)}\n`)
+
+  const included: string[] = []
+  let truncated = false
+  for (const file of selected) {
+    const remaining = config.maxBytes - bytes
+    if (remaining < 200) {
+      truncated = true
+      break
+    }
+    const content = await readTextFile(root, file.rel, remaining)
+    if (content === null) continue
+    const clipped = Buffer.byteLength(content) > remaining - 120
+    const body = clipped ? content.slice(0, Math.max(0, remaining - 160)) + '\n… [truncated]' : content
+    const fence = fenceFor(body)
+    push(`\n### File: ${file.rel}\n${fence}${languageFromPath(file.rel)}\n${body.replace(/\n$/, '')}\n${fence}\n`)
+    included.push(file.rel)
+    if (clipped) {
+      truncated = true
+      break
+    }
+  }
+  if (selected.length > included.length) truncated = true
+  return { text: parts.join(''), bytes, files: included, truncated }
+}
+
+/** Directory listing for the UI file picker (default ignores applied, depth-limited). */
+export async function listTree(projectPath: string, depth = 3): Promise<TreeNode> {
+  const root = await resolveRoot(projectPath)
+  const build = async (abs: string, level: number): Promise<TreeNode[]> => {
+    const entries = await readdir(abs, { withFileTypes: true }).catch(() => [])
+    entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
+    const nodes: TreeNode[] = []
+    for (const entry of entries.slice(0, 500)) {
+      if (entry.isSymbolicLink()) continue
+      const path = relative(root, join(abs, entry.name)).split(sep).join('/')
+      if (entry.isDirectory()) {
+        if (DEFAULT_IGNORED_DIRS.has(entry.name)) continue
+        nodes.push({
+          name: entry.name,
+          path,
+          type: 'dir',
+          children: level < depth ? await build(join(abs, entry.name), level + 1) : []
+        })
+      } else if (entry.isFile() && !IGNORED_FILES.has(entry.name)) {
+        const stat = await lstat(join(abs, entry.name)).catch(() => null)
+        nodes.push({ name: entry.name, path, type: 'file', size: stat?.size })
+      }
+    }
+    return nodes
+  }
+  return { name: basename(root), path: '', type: 'dir', children: await build(root, 1) }
+}

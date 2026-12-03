@@ -1,0 +1,65 @@
+import { FactoryExportSchema, FactorySchema, SCHEMA_VERSION, newId, type Factory, type FactoryExport } from '@shared/domain'
+import { AppError } from './errors'
+
+/** Serialize a factory for sharing. Project paths are machine-specific and removed; secrets never live here. */
+export function exportFactory(factory: Factory): string {
+  const portable: Factory = {
+    ...structuredClone(factory),
+    context: { ...factory.context, projectPath: undefined },
+    pinned: false
+  }
+  const envelope: FactoryExport = {
+    format: 'ai-factory.workflow',
+    schemaVersion: SCHEMA_VERSION,
+    exportedAt: Date.now(),
+    factory: portable
+  }
+  return JSON.stringify(envelope, null, 2) + '\n'
+}
+
+export interface ImportOptions {
+  /** Provider ids that exist locally; references to unknown providers are cleared. */
+  knownProviderIds?: ReadonlySet<string>
+}
+
+/** Parse and validate an exported workflow. Always assigns a fresh id and timestamps. */
+export function importFactory(text: string, options: ImportOptions = {}): Factory {
+  let raw: unknown
+  try {
+    raw = JSON.parse(text)
+  } catch {
+    throw new AppError('That is not valid JSON.', 'invalid')
+  }
+  const envelope = FactoryExportSchema.safeParse(raw)
+  if (!envelope.success) {
+    const looksLikeFactory = FactorySchema.safeParse(raw)
+    if (!looksLikeFactory.success)
+      throw new AppError('This file is not an AI Factory workflow export.', 'invalid', { cause: envelope.error })
+    return rekey(looksLikeFactory.data, options)
+  }
+  if (envelope.data.schemaVersion > SCHEMA_VERSION)
+    throw new AppError('This workflow was exported by a newer version of AI Factory. Please update the app.', 'invalid')
+  return rekey(envelope.data.factory, options)
+}
+
+function rekey(factory: Factory, options: ImportOptions): Factory {
+  const known = options.knownProviderIds
+  const scrub = <T extends { providerId?: string; model?: string; steps?: T[] }>(step: T): T => ({
+    ...step,
+    ...(step.providerId && known && !known.has(step.providerId) ? { providerId: undefined, model: undefined } : {}),
+    ...(step.steps ? { steps: step.steps.map(scrub) } : {})
+  })
+  const now = Date.now()
+  const providerUnknown = !!factory.providerId && !!known && !known.has(factory.providerId)
+  return {
+    ...factory,
+    id: newId('fac'),
+    createdAt: now,
+    updatedAt: now,
+    pinned: false,
+    providerId: providerUnknown ? undefined : factory.providerId,
+    model: providerUnknown ? undefined : factory.model,
+    context: { ...factory.context, projectPath: undefined },
+    steps: factory.steps.map(scrub)
+  }
+}

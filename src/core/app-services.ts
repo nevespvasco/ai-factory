@@ -1,0 +1,298 @@
+import { join } from 'node:path'
+import type { BreakdownRequest, FactoryApi, RunListFilter } from '@shared/api'
+import {
+  FactorySchema,
+  newId,
+  type AppInfo,
+  type Factory,
+  type FactoryTemplate,
+  type ProviderConfig,
+  type Run,
+  type RunEvent
+} from '@shared/domain'
+import { AppError } from './errors'
+import { artifactsFromOutput, writeArtifact } from './artifacts'
+import { buildProjectContext, listTree } from './context/project-context'
+import { RunManager } from './engine/run-manager'
+import { buildMemoryBlock } from './memory'
+import { breakdownGoal } from './planner'
+import { exportFactory, importFactory } from './portability'
+import { ProviderRegistry } from './providers/registry'
+import { FileSecretStore, type Cipher } from './store/secrets'
+import { FactoryStore, MemoryStore, ProviderStore, RunStore, SettingsStore } from './store/stores'
+import { TEMPLATES } from './templates'
+
+/** Things only the host application (Electron) can do. Everything else lives in core. */
+export interface Host {
+  dataDir: string
+  cipher: Cipher
+  appVersion: string
+  platform: string
+  /** Show a save dialog; returns the chosen path or null. */
+  chooseSavePath(defaultName: string): Promise<string | null>
+  chooseOpenFile(): Promise<string | null>
+  chooseDirectory(): Promise<string | null>
+  revealInFileManager(path: string): Promise<void>
+  writeTextFile(path: string, text: string): Promise<void>
+  readTextFile(path: string): Promise<string>
+  /** Push a run event to the UI. */
+  publish(event: RunEvent): void
+}
+
+/** The service layer behind `window.factory`. Pure Node; fully testable without Electron. */
+export type AppServices = Omit<FactoryApi, 'onRunEvent' | 'onMenuCommand'> & {
+  /** Run once at startup. */
+  init(): Promise<void>
+  shutdown(): void
+}
+
+export function createAppServices(host: Host): AppServices {
+  const data = (...p: string[]) => join(host.dataDir, ...p)
+  const factories = new FactoryStore(data('factories'))
+  const providers = new ProviderStore(data('providers.json'))
+  const settings = new SettingsStore(data('settings.json'))
+  const memory = new MemoryStore(data('memory.json'))
+  const runs = new RunStore(data('runs'))
+  const secrets = new FileSecretStore(data('secrets.json'), host.cipher)
+  const registry = new ProviderRegistry(providers, secrets, settings)
+
+  const manager = new RunManager({
+    runs,
+    getFactory: (id) => factories.get(id),
+    resolveProvider: (selector, factory) => registry.resolve(selector, factory),
+    buildFiles: async (factory) => {
+      const projectPath = factory.context.projectPath
+      if (!projectPath) throw new AppError('This factory uses {{files}} but has no project folder. Choose one on the Context tab.', 'config')
+      return (await buildProjectContext(projectPath, factory.context)).text
+    },
+    buildMemory: async (factory) =>
+      buildMemoryBlock(await memory.list(), factory.id, (await settings.get()).memoryBudgetChars),
+    remember: async (factory, step, text) => {
+      const entry = await memory.save({
+        scope: factory.id,
+        title: `${factory.name} · ${step.title}`,
+        text: text.length > 2000 ? `${text.slice(0, 2000)}…` : text,
+        pinned: false,
+        source: undefined
+      })
+      return entry.id
+    },
+    maxRunsKept: async () => (await settings.get()).maxRunsKept,
+    publish: (event) => host.publish(event)
+  })
+
+  const requireFactory = async (id: string): Promise<Factory> => {
+    const factory = await factories.get(id)
+    if (!factory) throw new AppError('Factory not found.', 'not-found')
+    return factory
+  }
+
+  const blankFactory = (name: string): Factory =>
+    FactorySchema.parse({ id: newId('fac'), name, createdAt: Date.now(), updatedAt: Date.now() })
+
+  const fromTemplate = (template: FactoryTemplate, name?: string): Factory => {
+    const now = Date.now()
+    return FactorySchema.parse({
+      id: newId('fac'),
+      name: name ?? template.name,
+      description: template.description,
+      templateId: template.id,
+      inputHint: template.inputHint,
+      context: template.context,
+      steps: structuredClone(template.steps),
+      createdAt: now,
+      updatedAt: now
+    })
+  }
+
+  const loadRunStep = async (runId: string, path: string) => {
+    const run = await runs.get(runId)
+    const step = run?.stepRuns.find((s) => s.path === path)
+    if (!run || !step) throw new AppError('Run or step not found.', 'not-found')
+    return { run, step }
+  }
+
+  return {
+    async init() {
+      await manager.recoverInterrupted()
+    },
+    shutdown() {
+      manager.cancelAll()
+    },
+
+    app: {
+      async info(): Promise<AppInfo> {
+        return { version: host.appVersion, platform: host.platform, secretBackend: secrets.backend, dataDir: host.dataDir }
+      }
+    },
+
+    factories: {
+      list: () => factories.list(),
+      get: (id) => factories.get(id),
+      async save(factory) {
+        const existing = await factories.get(factory.id)
+        return factories.save({ ...factory, createdAt: existing?.createdAt ?? factory.createdAt, updatedAt: Date.now() })
+      },
+      async delete(id) {
+        await factories.delete(id)
+        await memory.deleteScope(id)
+      },
+      async duplicate(id) {
+        const source = await requireFactory(id)
+        const now = Date.now()
+        return factories.save({ ...structuredClone(source), id: newId('fac'), name: `${source.name} (copy)`, pinned: false, createdAt: now, updatedAt: now })
+      },
+      async createFromTemplate(templateId, name) {
+        const template = TEMPLATES.find((t) => t.id === templateId)
+        if (!template) throw new AppError('Template not found.', 'not-found')
+        return factories.save(fromTemplate(template, name))
+      },
+      async exportToFile(id) {
+        const factory = await requireFactory(id)
+        const target = await host.chooseSavePath(`${factory.name.replace(/[^\w.-]+/g, '-').toLowerCase()}.factory.json`)
+        if (!target) return null
+        await host.writeTextFile(target, exportFactory(factory))
+        return target
+      },
+      async exportToText(id) {
+        return exportFactory(await requireFactory(id))
+      },
+      async importFromFile() {
+        const source = await host.chooseOpenFile()
+        if (!source) return null
+        const text = await host.readTextFile(source)
+        const known = new Set((await providers.list()).map((p) => p.id))
+        return factories.save(importFactory(text, { knownProviderIds: known }))
+      },
+      async importFromText(json) {
+        const known = new Set((await providers.list()).map((p) => p.id))
+        return factories.save(importFactory(json, { knownProviderIds: known }))
+      }
+    },
+
+    templates: { list: async () => TEMPLATES },
+
+    providers: {
+      list: () => registry.views(),
+      async save(provider: ProviderConfig) {
+        const saved = await providers.save(provider)
+        return registry.view(saved.id)
+      },
+      async delete(id) {
+        await providers.delete(id)
+        await secrets.delete(id)
+      },
+      async setSecret(id, secret) {
+        if (!secret.trim()) throw new AppError('The key is empty.', 'invalid')
+        if (!(await providers.get(id))) throw new AppError('Provider not found.', 'not-found')
+        await secrets.set(id, secret.trim())
+        return registry.view(id)
+      },
+      async clearSecret(id) {
+        await secrets.delete(id)
+        return registry.view(id)
+      },
+      test: (id, model) => registry.test(id, model)
+    },
+
+    runs: {
+      start: (options) => manager.start(options),
+      async cancel(runId) {
+        manager.cancel(runId)
+      },
+      async resolveApproval(runId, path, decision) {
+        manager.resolveApproval(runId, path, decision)
+      },
+      async list(filter?: RunListFilter) {
+        const all = await runs.list()
+        const q = filter?.query?.trim().toLowerCase()
+        const filtered = all.filter(
+          (r) =>
+            (!filter?.factoryId || r.factoryId === filter.factoryId) &&
+            (!filter?.status || r.status === filter.status) &&
+            (!q || r.input.toLowerCase().includes(q) || r.factoryName.toLowerCase().includes(q))
+        )
+        return filter?.limit ? filtered.slice(0, filter.limit) : filtered
+      },
+      get: (runId) => runs.get(runId),
+      events: (runId) => runs.events(runId),
+      async delete(runId) {
+        if (manager.isActive(runId)) throw new AppError('Cancel the run before deleting it.', 'invalid')
+        await runs.delete(runId)
+      },
+      async active() {
+        return manager.listActive()
+      },
+      rerun: (runId) => manager.rerun(runId),
+      async exportToFile(runId) {
+        const run = await runs.get(runId)
+        if (!run) throw new AppError('Run not found.', 'not-found')
+        const target = await host.chooseSavePath(`run-${run.id}.json`)
+        if (!target) return null
+        const events = await runs.events(runId)
+        await host.writeTextFile(target, JSON.stringify({ run: redactRun(run), events }, null, 2))
+        return target
+      },
+      async artifacts(runId, path) {
+        const { run, step } = await loadRunStep(runId, path)
+        return artifactsFromOutput(runId, path, step.output, run.factory.context.projectPath)
+      },
+      async applyArtifact(runId, artifact) {
+        const run = await runs.get(runId)
+        if (!run) throw new AppError('Run not found.', 'not-found')
+        // Trust only what the run recorded, never the content sent back from the UI.
+        const trusted = (await artifactsFromOutput(runId, artifact.path, run.stepRuns.find((s) => s.path === artifact.path)?.output ?? '', undefined)).find(
+          (a) => a.file === artifact.file
+        )
+        if (!trusted) throw new AppError('That file was not proposed by this step.', 'invalid')
+        const result = await writeArtifact(run.factory.context.projectPath, trusted)
+        await runs.append(runId, { type: 'artifact.applied', file: result.file, bytes: result.bytes })
+        return { file: result.file, created: result.created }
+      }
+    },
+
+    planner: {
+      async breakdown(request: BreakdownRequest) {
+        if (!request.goal.trim()) throw new AppError('Describe the goal first.', 'invalid')
+        const shell = blankFactory('planner')
+        const resolved = await registry.resolve({ providerId: request.providerId, model: request.model }, shell)
+        let overview = ''
+        if (request.projectPath) {
+          overview = (
+            await buildProjectContext(request.projectPath, { include: [], exclude: [], maxBytes: 8000, includeTree: true })
+          ).text
+        }
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), 120_000)
+        try {
+          return await breakdownGoal(resolved.provider, request.goal, resolved.model, overview, controller.signal)
+        } finally {
+          clearTimeout(timer)
+        }
+      }
+    },
+
+    memory: {
+      list: (scope) => memory.list(scope),
+      save: (entry) => memory.save(entry),
+      delete: (id) => memory.delete(id)
+    },
+
+    project: {
+      pickDirectory: () => host.chooseDirectory(),
+      tree: (projectPath, depth) => listTree(projectPath, depth),
+      previewContext: (projectPath, context) => buildProjectContext(projectPath, context),
+      openInFileManager: (path) => host.revealInFileManager(path)
+    },
+
+    settings: {
+      get: () => settings.get(),
+      set: (patch) => settings.set(patch)
+    }
+  }
+}
+
+/** Run exports contain prompts and outputs but never credentials; drop the project path to avoid leaking local layout. */
+function redactRun(run: Run): Run {
+  return { ...run, factory: { ...run.factory, context: { ...run.factory.context, projectPath: undefined } } }
+}

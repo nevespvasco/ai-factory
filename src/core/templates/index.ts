@@ -1,0 +1,188 @@
+import type { FactoryTemplate, Step } from '@shared/domain'
+
+const base = { system: '', gate: 'none' as const, remember: false, disabled: false }
+const step = (s: Partial<Step> & Pick<Step, 'id' | 'title' | 'kind' | 'prompt'>): Step => ({ ...base, ...s })
+
+const ENGINEER =
+  'You are a staff-level software engineer working inside a real codebase. Be precise, prefer small, reviewable changes, follow the conventions visible in the provided code, and say so explicitly when you are unsure instead of guessing.'
+
+const FILE_RULE =
+  'When you propose file contents, put each file in its own fenced code block whose info string names the path, for example ```ts file=src/example.ts, and include the complete new file content.'
+
+export const TEMPLATES: FactoryTemplate[] = [
+  {
+    id: 'feature',
+    name: 'Implement a feature',
+    description: 'Plan, implement, review and refine a feature with a human check before any code is produced.',
+    category: 'build',
+    inputHint: 'Describe the feature, acceptance criteria and any constraints…',
+    outline: ['Plan the change (you approve)', 'Generate the implementation', 'Review ↔ refine loop (up to 3 rounds)', 'Summarise for the PR'],
+    context: { includeTree: true, include: ['src'] },
+    steps: [
+      step({
+        id: 'plan', title: 'Plan the change', kind: 'plan', gate: 'after',
+        system: ENGINEER,
+        prompt: `Task:\n{{input}}\n\nProject context:\n{{files}}\n\nRelevant notes from memory:\n{{memory}}\n\nProduce an implementation plan: the files to touch, the approach, edge cases, risks, and how to test it. Keep it under 400 words. Do not write code yet.`
+      }),
+      step({
+        id: 'implement', title: 'Implement', kind: 'generate',
+        system: ENGINEER,
+        prompt: `Implement this task by following the approved plan.\n\nTask:\n{{input}}\n\nApproved plan:\n{{steps.plan.output}}\n\nProject context:\n{{files}}\n\n${FILE_RULE} Explain briefly after the code what you changed and why.`
+      }),
+      step({
+        id: 'polish', title: 'Review and refine', kind: 'loop', prompt: '', maxIterations: 3, stopWhen: 'VERDICT: APPROVED',
+        steps: [
+          step({
+            id: 'review', title: 'Review', kind: 'review',
+            system: 'You are a meticulous code reviewer. Only report real problems: bugs, missing edge cases, security issues, unclear naming, missing tests. No nitpicking.',
+            prompt: `Review the latest implementation against the task.\n\nTask:\n{{input}}\n\nLatest implementation:\n{{previous}}\n\nList concrete issues in priority order. If there are no blocking issues, end with the exact line "VERDICT: APPROVED". Otherwise end with "VERDICT: CHANGES REQUESTED".`
+          }),
+          step({
+            id: 'refine', title: 'Refine', kind: 'refine',
+            system: ENGINEER,
+            prompt: `Apply the review feedback. If the review says "VERDICT: APPROVED", return the latest implementation unchanged.\n\nOriginal implementation:\n{{steps.implement.output}}\n\nPrevious refinement (empty in the first round; if present, build on it instead of the original):\n{{steps.refine.output}}\n\nReview feedback:\n{{steps.review.output}}\n\n${FILE_RULE}`
+          })
+        ]
+      }),
+      step({
+        id: 'summary', title: 'PR summary', kind: 'document', remember: true,
+        prompt: `Write a concise pull request description (what, why, how to test, risks) for this work.\n\nTask:\n{{input}}\n\nFinal implementation notes:\n{{steps.refine.output}}`
+      })
+    ]
+  },
+  {
+    id: 'refactor',
+    name: 'Refactor safely',
+    description: 'Understand the current design, propose a behaviour-preserving refactor, and verify it.',
+    category: 'build',
+    inputHint: 'What should be refactored and what must not change?…',
+    outline: ['Analyse current design', 'Propose a step-by-step refactor (you approve)', 'Apply it', 'Check behaviour is preserved'],
+    context: { includeTree: true, include: [] },
+    steps: [
+      step({
+        id: 'analyse', title: 'Analyse current design', kind: 'plan', system: ENGINEER,
+        prompt: `Goal:\n{{input}}\n\nCode:\n{{files}}\n\nDescribe how the code works today, its coupling and its pain points relevant to the goal. List the behaviours that must be preserved.`
+      }),
+      step({
+        id: 'proposal', title: 'Propose refactor', kind: 'plan', gate: 'after', system: ENGINEER,
+        prompt: `Based on this analysis, propose a refactor as a sequence of small, individually safe steps. For each step say what moves, what tests protect it, and the risk.\n\nGoal:\n{{input}}\n\nAnalysis:\n{{previous}}`
+      }),
+      step({
+        id: 'apply', title: 'Apply refactor', kind: 'generate', system: ENGINEER,
+        prompt: `Carry out the approved refactor. Do not change behaviour.\n\nGoal:\n{{input}}\n\nApproved proposal:\n{{steps.proposal.output}}\n\nCode:\n{{files}}\n\n${FILE_RULE}`
+      }),
+      step({
+        id: 'verify', title: 'Verify behaviour is preserved', kind: 'review', system: ENGINEER,
+        prompt: `Compare the refactored code with the original behaviour list. Point out any behavioural change, removed edge case or missing test.\n\nPreserved behaviours:\n{{steps.analyse.output}}\n\nRefactored code:\n{{steps.apply.output}}`
+      })
+    ]
+  },
+  {
+    id: 'debug',
+    name: 'Debug an issue',
+    description: 'Form hypotheses from a symptom, rank them, and propose a minimal, tested fix.',
+    category: 'fix',
+    inputHint: 'Paste the error, stack trace or describe the unexpected behaviour…',
+    outline: ['Hypotheses ranked by likelihood', 'Diagnostic plan (you approve)', 'Minimal fix with regression test'],
+    context: { includeTree: true, include: [] },
+    steps: [
+      step({
+        id: 'hypotheses', title: 'Form hypotheses', kind: 'plan', system: ENGINEER,
+        prompt: `Symptom / report:\n{{input}}\n\nRelevant code:\n{{files}}\n\nList the 3–5 most likely root causes, ordered by likelihood, each with the evidence for it and a fast way to confirm or rule it out.`
+      }),
+      step({
+        id: 'diagnose', title: 'Diagnostic plan', kind: 'plan', gate: 'after', system: ENGINEER,
+        prompt: `Turn the hypotheses into a short diagnostic plan: exact commands, logs or breakpoints, in the order that rules out the most causes first.\n\nHypotheses:\n{{previous}}`
+      }),
+      step({
+        id: 'fix', title: 'Propose fix', kind: 'generate', system: ENGINEER, remember: true,
+        prompt: `Assuming the most likely hypothesis holds, propose the smallest correct fix and a regression test that fails before and passes after. State what to verify first if the diagnosis turns out wrong.\n\nSymptom:\n{{input}}\n\nHypotheses:\n{{steps.hypotheses.output}}\n\nCode:\n{{files}}\n\n${FILE_RULE}`
+      })
+    ]
+  },
+  {
+    id: 'review',
+    name: 'Code review',
+    description: 'A structured review of the selected files: correctness, security, design and tests.',
+    category: 'quality',
+    inputHint: 'What changed and what should the review focus on?…',
+    outline: ['Correctness and security pass', 'Design and maintainability pass', 'Consolidated review with severity'],
+    context: { includeTree: true, include: [] },
+    steps: [
+      step({
+        id: 'correctness', title: 'Correctness and security', kind: 'review',
+        system: 'You are a rigorous reviewer. Cite file and line when you can. Do not invent problems.',
+        prompt: `Review for bugs, unhandled errors, race conditions, injection and authentication/authorisation issues.\n\nFocus:\n{{input}}\n\nCode:\n{{files}}`
+      }),
+      step({
+        id: 'design', title: 'Design and maintainability', kind: 'review',
+        system: 'You are a rigorous reviewer. Cite file and line when you can. Do not invent problems.',
+        prompt: `Review for design problems: unclear ownership, duplication, leaky abstractions, naming, missing tests.\n\nFocus:\n{{input}}\n\nCode:\n{{files}}`
+      }),
+      step({
+        id: 'report', title: 'Consolidated review', kind: 'document',
+        prompt: `Merge both reviews into one report. Group findings as Blocking / Should fix / Nice to have, de-duplicate, and keep each finding to two sentences with a suggested fix.\n\nCorrectness and security:\n{{steps.correctness.output}}\n\nDesign:\n{{steps.design.output}}`
+      })
+    ]
+  },
+  {
+    id: 'tests',
+    name: 'Write tests',
+    description: 'Identify behaviours worth testing and generate tests that match the project conventions.',
+    category: 'quality',
+    inputHint: 'Which module or behaviour needs tests?…',
+    outline: ['List behaviours and edge cases', 'Generate tests (you review)', 'Critique the tests'],
+    context: { includeTree: true, include: [] },
+    steps: [
+      step({
+        id: 'cases', title: 'List test cases', kind: 'plan', system: ENGINEER,
+        prompt: `Target:\n{{input}}\n\nCode:\n{{files}}\n\nList the behaviours, edge cases and failure modes worth testing. Skip trivial getters. Match the test framework already used in the project.`
+      }),
+      step({
+        id: 'write', title: 'Write tests', kind: 'test', gate: 'after', system: ENGINEER,
+        prompt: `Write the tests for these cases, following the project's existing test style.\n\nCases:\n{{previous}}\n\nCode:\n{{files}}\n\n${FILE_RULE}`
+      }),
+      step({
+        id: 'critique', title: 'Critique the tests', kind: 'review', system: ENGINEER,
+        prompt: `Critique these tests: do they assert behaviour rather than implementation, would they catch the bugs they target, is anything flaky or redundant?\n\n{{steps.write.output}}`
+      })
+    ]
+  },
+  {
+    id: 'docs',
+    name: 'Write documentation',
+    description: 'Produce accurate documentation from the code, then check it against the source.',
+    category: 'docs',
+    inputHint: 'What needs documenting, and for whom?…',
+    outline: ['Draft documentation', 'Fact-check against the code', 'Final version'],
+    context: { includeTree: true, include: [] },
+    steps: [
+      step({
+        id: 'draft', title: 'Draft', kind: 'document', system: ENGINEER,
+        prompt: `Write documentation for: {{input}}\n\nBase it only on this code; do not invent behaviour.\n\n{{files}}\n\nStructure: purpose, quick start, key concepts, API/config reference, gotchas.`
+      }),
+      step({
+        id: 'check', title: 'Fact-check', kind: 'review', system: ENGINEER,
+        prompt: `Check every claim in the draft against the code. List statements that are wrong, unsupported or missing.\n\nDraft:\n{{previous}}\n\nCode:\n{{files}}`
+      }),
+      step({
+        id: 'final', title: 'Final version', kind: 'document', gate: 'after',
+        prompt: `Produce the final documentation, fixing every issue found.\n\nDraft:\n{{steps.draft.output}}\n\nIssues:\n{{steps.check.output}}\n\n${FILE_RULE}`
+      })
+    ]
+  },
+  {
+    id: 'pr-description',
+    name: 'PR description',
+    description: 'Turn a diff or a description of the change into a clear pull-request write-up.',
+    category: 'docs',
+    inputHint: 'Paste the diff or describe the change…',
+    outline: ['Summarise the change and its risks'],
+    steps: [
+      step({
+        id: 'write', title: 'Write PR description', kind: 'document',
+        prompt: `Write a pull request description for the change below. Sections: Summary, Motivation, Changes, How to test, Risks and rollback. Be specific and short.\n\n{{input}}`
+      })
+    ]
+  }
+]
