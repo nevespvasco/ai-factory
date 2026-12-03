@@ -13,11 +13,17 @@ import {
 import { AppError } from './errors'
 import { artifactsFromOutput, writeArtifact } from './artifacts'
 import { buildProjectContext, listTree } from './context/project-context'
+import { runDoctor } from './doctor'
 import { RunManager } from './engine/run-manager'
+import { runCommand } from './exec'
+import { buildDiffBlock, gitCommit, gitCreateBranch, gitDiff, gitStatus, gitVersion } from './git'
 import { buildMemoryBlock } from './memory'
 import { breakdownGoal } from './planner'
 import { exportFactory, importFactory } from './portability'
+import { readProjectFile } from './project-files'
 import { ProviderRegistry } from './providers/registry'
+import { searchRuns } from './run-search'
+import { Scheduler } from './scheduler'
 import { FileSecretStore, type Cipher } from './store/secrets'
 import { FactoryStore, MemoryStore, ProviderStore, RunStore, SettingsStore } from './store/stores'
 import { TEMPLATES } from './templates'
@@ -65,6 +71,8 @@ export function createAppServices(host: Host): AppServices {
       if (!projectPath) throw new AppError('This factory uses {{files}} but has no project folder. Choose one on the Context tab.', 'config')
       return (await buildProjectContext(projectPath, factory.context)).text
     },
+    buildDiff: (factory) => buildDiffBlock(factory.context.projectPath),
+    runCommand,
     buildMemory: async (factory) =>
       buildMemoryBlock(await memory.list(), factory.id, (await settings.get()).memoryBudgetChars),
     remember: async (factory, step, text) => {
@@ -79,6 +87,17 @@ export function createAppServices(host: Host): AppServices {
     },
     maxRunsKept: async () => (await settings.get()).maxRunsKept,
     publish: (event) => host.publish(event)
+  })
+
+  const scheduler = new Scheduler({
+    listFactories: () => factories.list(),
+    start: (options, trigger) => manager.start(options, trigger),
+    isRunActive: (runId) => manager.isActive(runId),
+    getSettings: () => settings.get(),
+    lastScheduledRun: async (factoryId) => {
+      const last = (await runs.list()).find((r) => r.factoryId === factoryId && r.trigger === 'schedule')
+      return last ? { id: last.id, startedAt: last.startedAt } : undefined
+    }
   })
 
   const requireFactory = async (id: string): Promise<Factory> => {
@@ -115,15 +134,26 @@ export function createAppServices(host: Host): AppServices {
   return {
     async init() {
       await manager.recoverInterrupted()
+      scheduler.start()
     },
     shutdown() {
+      scheduler.stop()
       manager.cancelAll()
     },
 
     app: {
       async info(): Promise<AppInfo> {
         return { version: host.appVersion, platform: host.platform, secretBackend: await secrets.backend(), dataDir: host.dataDir }
-      }
+      },
+      doctor: () =>
+        runDoctor({
+          dataDir: host.dataDir,
+          secretBackend: () => secrets.backend(),
+          providers: () => providers.list(),
+          hasSecret: (id) => secrets.has(id),
+          settings: () => settings.get(),
+          gitVersion
+        })
     },
 
     factories: {
@@ -224,6 +254,8 @@ export function createAppServices(host: Host): AppServices {
         return manager.listActive()
       },
       rerun: (runId) => manager.rerun(runId),
+      resume: (runId) => manager.resume(runId),
+      search: (query, limit) => searchRuns(runs, query, limit),
       async exportToFile(runId) {
         const run = await runs.get(runId)
         if (!run) throw new AppError('Run not found.', 'not-found')
@@ -282,8 +314,24 @@ export function createAppServices(host: Host): AppServices {
       pickDirectory: () => host.chooseDirectory(),
       tree: (projectPath, depth) => listTree(projectPath, depth),
       previewContext: (projectPath, context) => buildProjectContext(projectPath, context),
-      openInFileManager: (path) => host.revealInFileManager(path)
+      openInFileManager: (path) => host.revealInFileManager(path),
+      readFile: (projectPath, file) => readProjectFile(projectPath, file)
     },
+
+    git: {
+      status: (projectPath) => gitStatus(projectPath),
+      diff: (projectPath, file) => gitDiff(projectPath, file),
+      createBranch: (projectPath, name) => gitCreateBranch(projectPath, name),
+      async commit({ projectPath, message, files, runId }) {
+        // Check the run first so a bad id cannot leave a commit without its audit entry.
+        if (runId && !(await runs.get(runId))) throw new AppError('Run not found.', 'not-found')
+        const result = await gitCommit({ projectPath, message, files })
+        if (runId) await runs.append(runId, { type: 'git.committed', sha: result.sha, files: [...new Set(files)], message: message.trim() })
+        return result
+      }
+    },
+
+    scheduler: { list: () => scheduler.list() },
 
     settings: {
       get: () => settings.get(),

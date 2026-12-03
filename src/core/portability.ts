@@ -60,6 +60,9 @@ function rekey(factory: Factory, options: ImportOptions): Factory {
     providerId: providerUnknown ? undefined : factory.providerId,
     model: providerUnknown ? undefined : factory.model,
     context: { ...factory.context, projectPath: undefined },
-    steps: factory.steps.map(scrub)
+    steps: factory.steps.map(scrub),
+    // An imported file is untrusted: its commands must ask first and it must never start running by itself.
+    trustCommands: false,
+    ...(factory.schedule ? { schedule: { ...factory.schedule, enabled: false } } : {})
   }
 }

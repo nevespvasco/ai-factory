@@ -19,7 +19,7 @@ No telemetry. The only network traffic is the model calls the user configures.
 
 ```
 src/shared    pure, browser-safe: domain model (Zod), IPC contract, template renderer, artifact parser
-src/core      pure Node, no Electron: providers, engine, stores, context, memory, planner, services
+src/core      pure Node, no Electron: providers, engine, stores, context, memory, planner, exec, git, scheduler, services
 src/main      Electron: window, menu, dialogs, safeStorage cipher, IPC dispatcher
 src/preload   the only bridge: typed `window.factory`
 src/renderer  React UI; talks to `window.factory` only
@@ -48,9 +48,12 @@ IPC details:
 ## 4. Domain model
 
 * **Factory** — a named workflow: default provider/model, project context settings, ordered **steps**.
-* **Step** — `kind` (plan, generate, review, refine, test, document, custom, loop), prompt + system prompt,
-  optional provider/model override, **gate** (`none | before | after`), `remember`, `disabled`.
-  A `loop` step owns a body of steps, `maxIterations` and a `stopWhen` text. Loops do not nest.
+* **Step** — `kind` (plan, generate, review, refine, test, document, custom, loop, command, parallel), prompt +
+  system prompt, optional provider/model override, **gate** (`none | before | after`), `remember`, `disabled`,
+  and an optional `when` condition (see below).
+  A `loop` step owns a body of steps, `maxIterations` and a `stopWhen` text. A `parallel` step owns children that
+  run concurrently. Neither nests inside a parallel group.
+  A `command` step runs a shell command instead of calling a model (section 5b).
 * **Run** — an execution of a frozen copy of a factory against an input. Contains `StepRun`s (rendered prompt,
   output, usage, timings, error). `path` identifies a step run uniquely (`loop#2/review`).
 * **RunEvent** — the append-only audit trail (`run.started`, `step.started`, `approval.requested`, …).
@@ -59,10 +62,13 @@ IPC details:
 
 ### Template variables
 
-`{{input}}`, `{{files}}`, `{{memory}}`, `{{previous}}`, `{{iteration}}`, `{{steps.<id>.output}}`.
+`{{input}}`, `{{files}}`, `{{memory}}`, `{{previous}}`, `{{iteration}}`, `{{steps.<id>.output}}`, plus
+`{{diff}}` (capped `git diff HEAD` of the project, empty when there is no repository, about 30 KB) and, after a
+reviewer rejects with feedback, `{{feedback}}` and `{{rejected}}`.
 Rendering is single-pass: content injected through a variable (file contents, model output) is never
 re-interpreted as template syntax, which prevents prompt-injection through `{{…}}` in source files.
-`{{files}}` and `{{memory}}` are computed lazily and only when a step mentions them.
+`{{files}}`, `{{memory}}` and `{{diff}}` are computed lazily and only when a step mentions them.
+A `command` step's command text is **never** rendered at all.
 
 ## 5. Run lifecycle
 
@@ -73,6 +79,7 @@ start ─► RunManager.launch
                 │
                 ├─ for each step: render prompt → [gate before] → provider.generate (stream) → [gate after]
                 ├─ loops: body × N until stopWhen is found in any body output
+                ├─ parallel groups: children concurrently, first failure cancels the siblings
                 └─ outcome in run.status: succeeded | failed | cancelled
 ```
 
@@ -83,10 +90,62 @@ start ─► RunManager.launch
   no output has streamed yet, so a partial answer is never duplicated.
 * **Human gates**: `before` shows the rendered prompt and runs only after approval; `after` lets the user edit
   the output before it flows to later steps. Rejecting stops the run as `cancelled` with the reason recorded.
+  Rejecting an `after` gate with `retry: true` instead re-runs the same step (max 5 retries, then the step
+  fails) with `{{feedback}}` (the reason) and `{{rejected}}` (the rejected output). If the prompt mentions
+  neither variable, a "Reviewer feedback / Previous attempt" block is appended automatically. Usage of every
+  attempt accumulates, and `approval.resolved` carries `reason` and `retry`.
+* **Conditions** (`step.when`): `{source: 'previous' | <step id>, op: contains | not-contains | matches, value}`.
+  `contains` is case-insensitive; `matches` is a case-insensitive regular expression (an invalid or
+  catastrophic-looking pattern fails the step with a clear message; a source that has no output is simply
+  false). A false condition records the step as `skipped` with a `skipReason` and the run continues. Applies
+  to leaf, loop and parallel steps.
+* **Cost and budget**: the registry puts the provider's `pricing` on the resolved provider; the engine prices
+  every model call (`costOf(usage, priceFor(pricing, model))`) and sums it into `run.usage.costUsd`, which stays
+  undefined when nothing is priced. `factory.budget` is checked before each leaf step starts and after each one
+  finishes (and before each reviewer retry): when the cost or the token total is exceeded the run stops as
+  `failed` with `Budget exceeded: $0.52 of $0.50`. Finished steps keep their output. Only the local preset
+  ships a price (zero); hosted prices are entered by the user.
+* **Resume**: `runs.resume(id)` (failed or cancelled runs only) starts a *new* run with `trigger: 'resume'` and
+  `resumedFrom`, the same frozen factory and input, and the old run's succeeded (or skipped) top-level steps
+  seeded into the engine (`seed`). A seeded step, with its loop iterations or parallel children, is copied
+  as-is, its outputs restored for `{{previous}}` and `{{steps.<id>.output}}`, and announced with
+  `step.finished`; its usage is **not** added again. Execution continues at the first step without a seed;
+  everything after it runs for real. A loop or group that did not finish restarts from its beginning
+  (iteration 1), which is the simplest behaviour that is always correct. Every run records its `trigger`
+  (`manual`, `rerun`, `resume`, `schedule`).
 * **Crash safety**: events are appended per event; on the next start, runs still marked running are closed as
   `failed: Interrupted`. History never lies.
-* **Ordering**: `RunManager.record` serialises persistence per run, so event `seq` matches delivery order.
-  Persisted events have gap-free `seq`; ephemeral stream deltas are not persisted.
+* **Ordering**: `RunManager.record` serialises persistence per run, so event `seq` matches delivery order,
+  even when parallel children emit concurrently. Persisted events have gap-free `seq`; ephemeral stream deltas
+  are not persisted.
+
+### 5b. Command and parallel steps
+
+**Command steps** (`kind: 'command'`) run `command` with `sh -c` in `factory.context.projectPath`
+([`src/core/exec.ts`](../src/core/exec.ts)). Security properties:
+
+* The command text is stored in `stepRun.command` (and shown as `stepRun.prompt`) and is never template-rendered,
+  so model output or earlier steps cannot inject into the shell.
+* Unless `factory.trustCommands` is true, a command step **always** pauses at a `before` gate, whatever
+  `step.gate` says; the `approval.requested` event's step carries the command. Importing a factory forces
+  `trustCommands: false` and `schedule.enabled: false`, so a downloaded workflow can neither run commands nor
+  start by itself. The planner cannot propose command steps.
+* The process gets a minimal environment (an allow-list of `HOME`, `USER`, `LANG`, `LC_*`, `TMPDIR`, `XDG_*`, `TZ`,
+  `SHELL`, plus the augmented `PATH`): API keys, tokens and anything `ELECTRON_*` are not inherited. stdin is closed.
+* It runs in its own process group; cancel and timeout (`timeoutSec`, default 300) kill the whole group
+  (SIGTERM, then SIGKILL), mirroring the CLI provider.
+* Merged stdout+stderr is streamed as `step.delta`; the stored output keeps the last 200 KB and says if the head
+  was dropped. The step output is the captured text followed by `exit code: N` (or `timed out after Ns`).
+  A non-zero exit or a timeout fails the step unless `allowFailure`, in which case the exit line is simply part
+  of the output, so `stopWhen: "exit code: 0"` makes test → fix loops work. Command steps record no usage or cost.
+
+**Parallel steps** (`kind: 'parallel'`) run their children with `Promise.all` semantics over a shared child
+`AbortController`: the first failure aborts the siblings (including ones waiting at a gate), and the group fails
+with that first error. Child paths are `group/child`, so gates inside children work. Every child sees `previous`
+as it was when the group started (`previous` is threaded through calls rather than kept in shared state), each
+child's output is recorded under its id, and the group output (`### <title>` sections in declaration order)
+becomes `previous` for what follows. The run is `awaiting-approval` while any gate is open. Loops and parallel
+groups inside a group are skipped with a reason.
 
 ## 6. Providers
 
@@ -119,10 +178,55 @@ Most OpenAI-style services need no code at all: add a custom *OpenAI-compatible*
 
 * `{{files}}` = directory tree + selected files, capped at a byte budget, skipping dependency/build folders,
   lockfiles and binaries, never following symlinks, and re-checking `realpath` before each read.
+* **`project.readFile`** (for diffs) applies the same rules to reading: plain relative path, the parent's
+  `realpath` must stay inside the root, symbolic links are refused (and the file is opened with `O_NOFOLLOW`),
+  1 MB cap with a `truncated` flag, and a NUL byte in the first 8 KB means `binary` with no content.
 * **Artifacts**: fenced code blocks that name a target path are offered as "Apply to project". The writer
   accepts only relative paths, checks the deepest existing ancestor's `realpath` is inside the project, refuses
   symlink targets, caps size, and re-derives the content from the stored run — the UI cannot smuggle different
   bytes or paths. Every apply is recorded in the audit trail.
+
+### Git
+
+[`src/core/git.ts`](../src/core/git.ts) shells out to the `git` CLI with `execFile('git', args)` only (never a
+shell), `GIT_TERMINAL_PROMPT=0`, `GIT_LITERAL_PATHSPECS=1` (file names are never pathspec magic or globs), a 20 s
+timeout and `core.fsmonitor` forced off (a repository's config must not be able to run programs on `status`).
+`diff` adds `--no-ext-diff --no-textconv`. File names go after `--`; branch names are checked with
+`git check-ref-format --branch` and may not start with `-` or contain `@{`; commit file lists must be safe
+relative paths that exist inside the project (real path check, no folders, no `.git`, no escaping symlinks; a
+tracked file deleted from disk is allowed so deletions can be committed). `commit` runs
+`git add -- <files>` and `git commit -m <message> -- <files>`, so exactly those files are committed. The commit
+runs the repository's own hooks, as a normal `git commit` would. With a `runId` a `git.committed` event is
+appended to that run's audit trail. Untracked files are listed by `status` but are not part of `diff` / `{{diff}}`.
+
+### Run search
+
+`runs.search(query)` is a case-insensitive substring search (not a regex) over run inputs, step prompts and
+outputs of finished runs, newest first. It reads at most the 300 newest runs and about 2 MB of text per call and
+stops at `limit` hits; one hit per (run, input or step path), with a ~160 character snippet.
+
+### Scheduler
+
+[`src/core/scheduler.ts`](../src/core/scheduler.ts) checks every 30 s (`start()` in `createAppServices.init()`,
+`stop()` in `shutdown()`) and starts a factory's run with `trigger: 'schedule'` when its `schedule` is due:
+`interval` (every N minutes) or `daily` (next local `HH:MM`). Properties worth knowing:
+
+* **Schedules only fire while the app is open.** Plans are computed from "now" when the scheduler first sees
+  a schedule, so runs missed while the app was closed (or the machine slept for more than five minutes) are
+  skipped, never replayed.
+* A due slot is skipped, and the next one planned, when the previous scheduled run of that factory is still
+  active, the schedule's task text is blank, `settings.schedulerEnabled` is off, or the factory was deleted.
+* Scheduled runs are ordinary runs. **A scheduled command step still needs `factory.trustCommands`**; otherwise
+  the run will sit at the step's approval gate until someone opens the app and decides (or cancels it).
+  Schedules are never imported enabled.
+* The clock and timers are injected, so tests drive it with fake time. `scheduler.list()` returns a `ScheduleInfo`
+  for every factory that has a schedule (next run, and last run from memory or run history).
+
+### Setup check
+
+`app.doctor()` ([`src/core/doctor.ts`](../src/core/doctor.ts)) reports the secret-storage backend, whether any
+provider is usable, each enabled CLI provider (found on the augmented `PATH`?), the default provider, git and
+whether the data folder is writable, each with a short `fix`. Details never contain key material.
 
 ## 9. Storage layout
 
@@ -154,6 +258,8 @@ rather than crashing the app.
 ## 11. Testing
 
 `npm test` covers templates, path/artifact safety, project context (including symlink escapes), the engine
-(gates, loops, retries, cancellation, precedence), every provider against local mock servers or fake CLIs,
-and full run flows through the service layer. UI logic that is pure (event reducer, template linter,
+(gates, loops, conditions, parallel groups, reject-with-feedback, cost and budget, resume, retries,
+cancellation, precedence), real shell commands (environment, process-group kill, output cap), git against real
+temporary repositories (skipped if git is missing), the scheduler on fake time, the setup check, every provider
+against local mock servers or fake CLIs, and full run flows through the service layer. UI logic that is pure (event reducer, template linter,
 markdown parser) is tested the same way.

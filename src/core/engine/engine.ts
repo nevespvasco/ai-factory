@@ -1,7 +1,22 @@
-import { estimateTokens, newId, type Factory, type Run, type RunEvent, type Step, type StepRun, type Usage } from '@shared/domain'
+import {
+  costOf,
+  estimateTokens,
+  newId,
+  priceFor,
+  type Condition,
+  type Factory,
+  type Price,
+  type Run,
+  type RunEvent,
+  type RunTrigger,
+  type Step,
+  type StepRun,
+  type Usage
+} from '@shared/domain'
 import type { ApprovalDecision } from '@shared/api'
 import { renderTemplate } from '@shared/template'
 import { AppError, errorMessage, isAbort } from '../errors'
+import type { CommandRequest, CommandResult } from '../exec'
 import type { ModelProvider } from '../providers/types'
 
 export interface ResolvedProvider {
@@ -9,6 +24,8 @@ export interface ResolvedProvider {
   providerId: string
   providerName: string
   model?: string
+  /** USD per million tokens by model id (`*` = any model). Absent = unpriced, so no cost is computed. */
+  pricing?: Record<string, Price>
 }
 
 export type EngineEvent =
@@ -16,7 +33,7 @@ export type EngineEvent =
   | { type: 'step.delta'; path: string; text: string }
   | { type: 'step.finished'; step: StepRun }
   | { type: 'approval.requested'; path: string; gate: 'before' | 'after'; step: StepRun }
-  | { type: 'approval.resolved'; path: string; action: 'approve' | 'reject'; edited: boolean }
+  | { type: 'approval.resolved'; path: string; action: 'approve' | 'reject'; edited: boolean; reason?: string; retry?: boolean }
   | { type: 'memory.saved'; entryId: string; path: string }
 
 /** Everything the engine needs from the outside world. */
@@ -24,9 +41,17 @@ export interface EngineHost {
   resolveProvider(selector: { providerId?: string; model?: string }, factory: Factory): Promise<ResolvedProvider>
   /** The `{{files}}` block. Called lazily, at most once per run. */
   buildFiles(factory: Factory): Promise<string>
+  /** The `{{diff}}` block (capped working-tree diff; empty when there is no repository). Lazy, at most once per run. */
+  buildDiff(factory: Factory): Promise<string>
   buildMemory(factory: Factory): Promise<string>
   remember(factory: Factory, step: StepRun, text: string): Promise<string>
-  requestApproval(path: string, gate: 'before' | 'after'): Promise<ApprovalDecision>
+  /**
+   * Resolves when a human decides. `signal` aborts just this wait (a parallel sibling failed);
+   * the run-level cancellation must reject it too.
+   */
+  requestApproval(path: string, gate: 'before' | 'after', signal?: AbortSignal): Promise<ApprovalDecision>
+  /** Runs a shell command for a `command` step. The text is exactly what the user approved. */
+  runCommand(command: string, options: CommandRequest): Promise<CommandResult>
   emit(event: EngineEvent): void | Promise<void>
 }
 
@@ -39,7 +64,20 @@ export interface ExecuteOptions {
   /** Retries for transient provider failures that happen before any output was produced. */
   maxRetries?: number
   retryDelayMs?: number
+  /**
+   * Resume: step runs of an earlier run. A top-level step recorded there as succeeded (or skipped)
+   * is copied into this run as-is and not executed again; execution continues at the first step
+   * without a seed. Loops and parallel groups are reused whole (with their children) or not at all,
+   * so a loop that failed mid-way restarts from iteration 1.
+   */
+  seed?: StepRun[]
 }
+
+/** Reviewer "reject with feedback" re-runs of one step. */
+export const MAX_REJECT_RETRIES = 5
+
+const FEEDBACK_SUFFIX = '\n\nReviewer feedback on the previous attempt:\n{{feedback}}\n\nPrevious attempt:\n{{rejected}}'
+const DEFAULT_COMMAND_TIMEOUT_SEC = 300
 
 class Stop extends Error {
   constructor(
@@ -50,33 +88,117 @@ class Stop extends Error {
   }
 }
 
-const addUsage = (a: Usage, b: Partial<Usage>): Usage => ({
-  inputTokens: a.inputTokens + (b.inputTokens ?? 0),
-  outputTokens: a.outputTokens + (b.outputTokens ?? 0)
-})
+const ZERO: Usage = { inputTokens: 0, outputTokens: 0 }
+
+const addUsage = (a: Usage, b: Partial<Usage>): Usage => {
+  const cost = a.costUsd === undefined && b.costUsd === undefined ? undefined : (a.costUsd ?? 0) + (b.costUsd ?? 0)
+  return {
+    inputTokens: a.inputTokens + (b.inputTokens ?? 0),
+    outputTokens: a.outputTokens + (b.outputTokens ?? 0),
+    ...(cost !== undefined ? { costUsd: cost } : {})
+  }
+}
+
+/** "$0.52" / "$0.50"; adds digits when two different amounts would otherwise print the same. */
+function formatBudgetPair(spent: number, max: number): [string, string] {
+  for (const digits of [2, 3, 4, 6]) {
+    const a = spent.toFixed(digits)
+    const b = max.toFixed(digits)
+    if (a !== b) return [`$${a}`, `$${b}`]
+  }
+  return [`$${spent}`, `$${max}`]
+}
+
+/* ------------------------------ conditions ------------------------------- */
+
+const MAX_REGEX_SOURCE = 500
+const MAX_REGEX_HAYSTACK = 200_000
+/** A quantified group that itself contains a quantifier, e.g. `(a+)+`: the classic catastrophic-backtracking shape. */
+const NESTED_QUANTIFIER = /\((?:[^()\\]|\\.)*[+*](?:\?)?\)(?:[+*]|\{\d*,?\d*\})/
+
+/** Compile a user-supplied pattern defensively (best effort; JS has no regex timeout). */
+function compileCondition(source: string): RegExp {
+  if (source.length > MAX_REGEX_SOURCE) throw new Stop('failed', `Condition regex is too long (max ${MAX_REGEX_SOURCE} characters).`)
+  if (NESTED_QUANTIFIER.test(source))
+    throw new Stop('failed', `Condition regex "${source}" has nested repetition and could hang the app. Simplify it.`)
+  try {
+    return new RegExp(source, 'i')
+  } catch (error) {
+    throw new Stop('failed', `Condition regex "${source}" is invalid: ${errorMessage(error)}`)
+  }
+}
+
+const clip = (s: string, n = 80) => (s.length > n ? `${s.slice(0, n)}…` : s)
+
+/** Evaluate a step's `when`. Unknown source ⇒ false (with a reason). An invalid regex throws a failing `Stop`. */
+function evaluateCondition(when: Condition, previous: string, outputs: ReadonlyMap<string, string>): { pass: boolean; reason?: string } {
+  const source = when.source || 'previous'
+  const text = source === 'previous' ? previous : outputs.get(source)
+  if (text === undefined) return { pass: false, reason: `Condition not met: step "${source}" has no output.` }
+  let pass: boolean
+  if (when.op === 'matches') pass = compileCondition(when.value).test(text.slice(0, MAX_REGEX_HAYSTACK))
+  else {
+    const found = text.toLowerCase().includes(when.value.toLowerCase())
+    pass = when.op === 'contains' ? found : !found
+  }
+  return pass ? { pass } : { pass, reason: `Condition not met: ${source} ${when.op.replace('-', ' ')} "${clip(when.value)}".` }
+}
+
+/* --------------------------------- engine -------------------------------- */
+
+/** Per-call execution context: which signal governs a step, and whether it belongs to a parallel group. */
+interface Ctx {
+  signal: AbortSignal
+  group?: { siblingStopped: boolean }
+}
 
 /**
  * Execute a run to completion, mutating `run` (stepRuns, status, usage) and emitting events.
  * Never throws for workflow-level failures: the outcome is in `run.status` / `run.error`.
  */
 export async function executeRun(options: ExecuteOptions): Promise<Run> {
-  const { run, host, signal } = options
+  const { run, host } = options
   const factory = run.factory
   const outputs = new Map<string, string>()
-  let previous = ''
-  let filesBlock: string | undefined
-  let memoryBlock: string | undefined
+  let pendingGates = 0
+
+  const lazy = <T>(load: () => Promise<T>): (() => Promise<T>) => {
+    let cached: Promise<T> | undefined
+    return () => (cached ??= load())
+  }
+  const filesBlock = lazy(() =>
+    host.buildFiles(factory).catch((e) => {
+      throw new Stop('failed', errorMessage(e))
+    })
+  )
+  const memoryBlock = lazy(() => host.buildMemory(factory))
+  const diffBlock = lazy(() => host.buildDiff(factory).catch(() => ''))
 
   const emit = async (event: EngineEvent) => {
     await host.emit(event)
   }
-  const sleep = (ms: number) =>
+  const sleep = (ms: number, signal: AbortSignal) =>
     new Promise<void>((resolve) => {
       const t = setTimeout(resolve, ms)
       signal.addEventListener('abort', () => (clearTimeout(t), resolve()), { once: true })
     })
-  const checkAbort = () => {
-    if (signal.aborted) throw new Stop('cancelled', 'Cancelled by user')
+  const cancelStop = (ctx: Ctx) =>
+    new Stop('cancelled', ctx.group?.siblingStopped && !options.signal.aborted ? 'Cancelled: another step in the parallel group stopped' : 'Cancelled by user')
+  const checkAbort = (ctx: Ctx) => {
+    if (ctx.signal.aborted) throw cancelStop(ctx)
+  }
+
+  /** Enforce `factory.budget`. Called before each leaf step and after it finishes. */
+  const checkBudget = () => {
+    const budget = factory.budget
+    if (!budget) return
+    if (budget.maxCostUsd !== undefined && run.usage.costUsd !== undefined && run.usage.costUsd > budget.maxCostUsd) {
+      const [spent, max] = formatBudgetPair(run.usage.costUsd, budget.maxCostUsd)
+      throw new Stop('failed', `Budget exceeded: ${spent} of ${max}`)
+    }
+    const tokens = run.usage.inputTokens + run.usage.outputTokens
+    if (budget.maxTokens !== undefined && tokens > budget.maxTokens)
+      throw new Stop('failed', `Budget exceeded: ${tokens.toLocaleString('en-US')} of ${budget.maxTokens.toLocaleString('en-US')} tokens`)
   }
 
   const upsert = (step: StepRun) => {
@@ -85,34 +207,107 @@ export async function executeRun(options: ExecuteOptions): Promise<Run> {
     else run.stepRuns[index] = step
   }
 
-  const gate = async (step: StepRun, which: 'before' | 'after'): Promise<ApprovalDecision> => {
+  /** Wait for a human. Several gates can be open at once (parallel steps), so the run is "awaiting" until the last one closes. */
+  const gate = async (
+    step: StepRun,
+    which: 'before' | 'after',
+    ctx: Ctx,
+    retriesSoFar = 0
+  ): Promise<{ retry: false; decision: Extract<ApprovalDecision, { action: 'approve' }> } | { retry: true; reason: string }> => {
     step.status = 'awaiting-approval'
     step.gate = which
+    pendingGates++
     run.status = 'awaiting-approval'
-    await emit({ type: 'approval.requested', path: step.path, gate: which, step: { ...step } })
-    const decision = await host.requestApproval(step.path, which)
-    run.status = 'running'
+    let decision: ApprovalDecision
+    try {
+      await emit({ type: 'approval.requested', path: step.path, gate: which, step: { ...step } })
+      let onAbort: (() => void) | undefined
+      const aborted = new Promise<never>((_, reject) => {
+        onAbort = () => reject(new AppError('Cancelled', 'cancelled'))
+        if (ctx.signal.aborted) onAbort()
+        else ctx.signal.addEventListener('abort', onAbort, { once: true })
+      })
+      aborted.catch(() => undefined)
+      try {
+        decision = await Promise.race([host.requestApproval(step.path, which, ctx.signal), aborted])
+      } finally {
+        if (onAbort) ctx.signal.removeEventListener('abort', onAbort)
+      }
+    } finally {
+      if (--pendingGates === 0) run.status = 'running'
+    }
     step.status = 'running'
     step.gate = undefined
-    await emit({
-      type: 'approval.resolved',
-      path: step.path,
-      action: decision.action,
-      edited: decision.action === 'approve' && decision.editedOutput !== undefined && decision.editedOutput !== step.output
-    })
-    if (decision.action === 'reject') {
-      step.status = 'cancelled'
-      step.finishedAt = Date.now()
-      const reason = decision.reason ? `: ${decision.reason}` : ''
-      step.error = `Rejected at ${which} gate${reason}`
-      await emit({ type: 'step.finished', step: { ...step } })
-      throw new Stop('cancelled', `Rejected at "${step.title}"${reason}`)
+
+    if (decision.action === 'approve') {
+      await emit({
+        type: 'approval.resolved',
+        path: step.path,
+        action: 'approve',
+        edited: decision.editedOutput !== undefined && decision.editedOutput !== step.output
+      })
+      return { retry: false, decision }
     }
-    return decision
+
+    const wantsRetry = decision.retry === true && which === 'after'
+    const retryAllowed = wantsRetry && retriesSoFar < MAX_REJECT_RETRIES
+    await emit({ type: 'approval.resolved', path: step.path, action: 'reject', edited: false, reason: decision.reason, retry: retryAllowed })
+    if (retryAllowed) return { retry: true, reason: decision.reason ?? '' }
+
+    step.finishedAt = Date.now()
+    const reason = decision.reason ? `: ${decision.reason}` : ''
+    if (wantsRetry) {
+      const message = `"${step.title}" was rejected ${MAX_REJECT_RETRIES + 1} times (${MAX_REJECT_RETRIES} retries used)${reason}`
+      step.status = 'failed'
+      step.error = message
+      await emit({ type: 'step.finished', step: { ...step } })
+      throw new Stop('failed', message)
+    }
+    step.status = 'cancelled'
+    step.error = `Rejected at ${which} gate${reason}`
+    await emit({ type: 'step.finished', step: { ...step } })
+    throw new Stop('cancelled', `Rejected at "${step.title}"${reason}`)
   }
 
-  const runLeaf = async (step: Step, path: string, iteration: number | undefined): Promise<void> => {
-    checkAbort()
+  /** Record a skipped step. */
+  const skip = async (step: Step, path: string, iteration: number | undefined, reason: string) => {
+    const skipped: StepRun = {
+      path, stepId: step.id, title: step.title, kind: step.kind, iteration, status: 'skipped', output: '', skipReason: reason
+    }
+    upsert(skipped)
+    await emit({ type: 'step.finished', step: { ...skipped } })
+  }
+
+  /** `disabled` and `when`. Returns true when the step must not run (and has been recorded as skipped). */
+  const skipIfNeeded = async (step: Step, path: string, iteration: number | undefined, previous: string): Promise<boolean> => {
+    if (step.disabled) {
+      await skip(step, path, iteration, 'Step is disabled.')
+      return true
+    }
+    if (!step.when) return false
+    let verdict: { pass: boolean; reason?: string }
+    try {
+      verdict = evaluateCondition(step.when, previous, outputs)
+    } catch (error) {
+      const message = errorMessage(error)
+      const failed: StepRun = {
+        path, stepId: step.id, title: step.title, kind: step.kind, iteration, status: 'failed', output: '',
+        error: message, startedAt: Date.now(), finishedAt: Date.now()
+      }
+      upsert(failed)
+      await emit({ type: 'step.finished', step: { ...failed } })
+      throw error
+    }
+    if (verdict.pass) return false
+    await skip(step, path, iteration, verdict.reason ?? 'Condition not met.')
+    return true
+  }
+
+  /** Runs one model or command step (including reviewer retries). Returns the new `previous`. */
+  const runLeaf = async (step: Step, path: string, iteration: number | undefined, ctx: Ctx, previous: string): Promise<string> => {
+    checkAbort(ctx)
+    checkBudget()
+    const isCommand = step.kind === 'command'
     const stepRun: StepRun = {
       path,
       stepId: step.id,
@@ -125,89 +320,91 @@ export async function executeRun(options: ExecuteOptions): Promise<Run> {
     }
     upsert(stepRun)
 
-    // Render the prompt (files/memory are computed lazily and cached).
-    const mentions = (name: string) => new RegExp(`\\{\\{\\s*${name}\\s*\\}\\}`).test(`${step.prompt}\n${step.system}`)
-    if (filesBlock === undefined && mentions('files')) filesBlock = await host.buildFiles(factory).catch((e) => {
-      throw new Stop('failed', errorMessage(e))
-    })
-    if (memoryBlock === undefined && mentions('memory')) memoryBlock = await host.buildMemory(factory)
-    const vars: Record<string, string> = {
-      input: run.input,
-      files: filesBlock ?? '',
-      memory: memoryBlock ?? '',
-      previous,
-      iteration: String(iteration ?? 1)
-    }
-    for (const [id, text] of outputs) vars[`steps.${id}.output`] = text
-    stepRun.prompt = renderTemplate(step.prompt, vars).text
-    const system = renderTemplate(step.system, vars).text
-
     try {
-      let resolved: ResolvedProvider
-      try {
-        resolved = await host.resolveProvider(
-          { providerId: step.providerId ?? options.override?.providerId, model: step.model ?? (step.providerId ? undefined : options.override?.model) },
-          factory
-        )
-      } catch (e) {
-        throw new Stop('failed', errorMessage(e))
+      const mentions = (name: string) => new RegExp(`\\{\\{\\s*${name}\\s*\\}\\}`).test(`${step.prompt}\n${step.system}`)
+      const mentionsFeedback = mentions('feedback') || mentions('rejected')
+      let retries = 0
+      let review: { feedback: string; rejected: string } | undefined
+
+      // Command text is never rendered: it is exactly what was written (and approved), whatever earlier steps produced.
+      const command = isCommand ? step.command : undefined
+      if (isCommand) {
+        if (!command?.trim()) throw new Stop('failed', `Command step "${step.title}" has no command.`)
+        stepRun.command = command
+        stepRun.prompt = command
       }
-      stepRun.providerId = resolved.providerId
-      stepRun.providerName = resolved.providerName
-      stepRun.model = resolved.model
+
+      /** Render prompt + system for the current attempt (files/memory/diff are computed lazily and cached). */
+      const render = async (): Promise<string> => {
+        const vars: Record<string, string> = {
+          input: run.input,
+          files: mentions('files') ? await filesBlock() : '',
+          memory: mentions('memory') ? await memoryBlock() : '',
+          diff: mentions('diff') ? await diffBlock() : '',
+          previous,
+          iteration: String(iteration ?? 1),
+          feedback: review?.feedback ?? '',
+          rejected: review?.rejected ?? ''
+        }
+        for (const [id, text] of outputs) vars[`steps.${id}.output`] = text
+        const template = review && !mentionsFeedback ? step.prompt + FEEDBACK_SUFFIX : step.prompt
+        stepRun.prompt = renderTemplate(template, vars).text
+        return renderTemplate(step.system, vars).text
+      }
+
+      let system = ''
+      if (!isCommand) system = await render()
+
+      let resolved: ResolvedProvider | undefined
+      if (!isCommand) {
+        try {
+          resolved = await host.resolveProvider(
+            { providerId: step.providerId ?? options.override?.providerId, model: step.model ?? (step.providerId ? undefined : options.override?.model) },
+            factory
+          )
+        } catch (e) {
+          throw new Stop('failed', errorMessage(e))
+        }
+        stepRun.providerId = resolved.providerId
+        stepRun.providerName = resolved.providerName
+        stepRun.model = resolved.model
+      }
 
       await emit({ type: 'step.started', step: { ...stepRun } })
 
-      if (step.gate === 'before') await gate(stepRun, 'before')
+      // Shell commands always need a human yes, unless the factory is explicitly trusted.
+      const gateBefore = step.gate === 'before' || (isCommand && factory.trustCommands !== true)
+      if (gateBefore) await gate(stepRun, 'before', ctx)
 
-      const maxRetries = options.maxRetries ?? 2
-      let attempt = 0
-      let usage: Usage = { inputTokens: 0, outputTokens: 0 }
       for (;;) {
-        checkAbort()
-        stepRun.output = ''
-        let reported = false
-        try {
-          for await (const chunk of resolved.provider.generate({
-            system: system || undefined,
-            prompt: stepRun.prompt,
-            model: resolved.model,
-            cwd: factory.context.projectPath,
-            signal
-          })) {
-            if (chunk.type === 'text') {
-              stepRun.output += chunk.text
-              await emit({ type: 'step.delta', path, text: chunk.text })
-            } else {
-              reported = true
-              usage = addUsage(usage, chunk.usage)
-            }
-          }
-          if (!reported) usage = { inputTokens: estimateTokens(stepRun.prompt), outputTokens: estimateTokens(stepRun.output) }
-          break
-        } catch (error) {
-          if (signal.aborted || isAbort(error)) throw new Stop('cancelled', 'Cancelled by user')
-          const retryable = error instanceof AppError && error.retryable && stepRun.output === ''
-          if (retryable && attempt < maxRetries) {
-            attempt++
-            await sleep((options.retryDelayMs ?? 1500) * attempt)
+        checkAbort(ctx)
+        if (retries > 0) {
+          checkBudget()
+          system = isCommand ? '' : await render()
+          stepRun.output = ''
+          stepRun.error = undefined
+          await emit({ type: 'step.started', step: { ...stepRun } }) // lets viewers reset the streamed text
+        }
+
+        if (isCommand) await produceCommand(step, stepRun, command as string, ctx)
+        else await produceText(stepRun, resolved as ResolvedProvider, system, ctx)
+
+        if (step.gate === 'after') {
+          const verdict = await gate(stepRun, 'after', ctx, retries)
+          if (verdict.retry) {
+            retries++
+            stepRun.retries = retries
+            review = { feedback: verdict.reason, rejected: stepRun.output }
             continue
           }
-          throw new Stop('failed', errorMessage(error))
+          if (verdict.decision.editedOutput !== undefined) stepRun.output = verdict.decision.editedOutput
         }
-      }
-      stepRun.usage = usage
-      run.usage = addUsage(run.usage, usage)
-
-      if (step.gate === 'after') {
-        const decision = await gate(stepRun, 'after')
-        if (decision.action === 'approve' && decision.editedOutput !== undefined) stepRun.output = decision.editedOutput
+        break
       }
 
       stepRun.status = 'succeeded'
       stepRun.finishedAt = Date.now()
       outputs.set(step.id, stepRun.output)
-      previous = stepRun.output
       if (step.remember && stepRun.output.trim()) {
         const entryId = await host.remember(factory, stepRun, stepRun.output)
         await emit({ type: 'memory.saved', entryId, path })
@@ -217,63 +414,256 @@ export async function executeRun(options: ExecuteOptions): Promise<Run> {
       const error =
         raw instanceof Stop
           ? raw
-          : signal.aborted || isAbort(raw)
-            ? new Stop('cancelled', 'Cancelled by user')
+          : ctx.signal.aborted || isAbort(raw)
+            ? cancelStop(ctx)
             : new Stop('failed', errorMessage(raw))
       if (stepRun.finishedAt === undefined) {
-        stepRun.status = error instanceof Stop && error.status === 'cancelled' ? 'cancelled' : 'failed'
+        stepRun.status = error.status === 'cancelled' ? 'cancelled' : 'failed'
         stepRun.error = errorMessage(error)
         stepRun.finishedAt = Date.now()
         await emit({ type: 'step.finished', step: { ...stepRun } })
       }
       throw error
     }
+    checkBudget()
+    return stepRun.output
   }
 
-  const runSteps = async (steps: Step[], prefix: string, iteration?: number): Promise<void> => {
-    for (const step of steps) {
-      checkAbort()
-      const path = `${prefix}${step.id}`
-      if (step.disabled) {
-        const skipped: StepRun = { path, stepId: step.id, title: step.title, kind: step.kind, iteration, status: 'skipped', output: '' }
-        upsert(skipped)
-        await emit({ type: 'step.finished', step: skipped })
-        continue
-      }
-      if (step.kind === 'loop') {
-        const loopRun: StepRun = {
-          path, stepId: step.id, title: step.title, kind: 'loop', iteration, status: 'running', output: '', startedAt: Date.now()
-        }
-        upsert(loopRun)
-        await emit({ type: 'step.started', step: { ...loopRun } })
-        const max = step.maxIterations ?? 3
-        const body = step.steps ?? []
-        const stopText = step.stopWhen?.trim().toLowerCase()
-        try {
-          for (let i = 1; i <= max; i++) {
-            await runSteps(body, `${step.id}#${i}/`, i)
-            const last = body.filter((s) => !s.disabled).map((s) => outputs.get(s.id) ?? '')
-            loopRun.output = last[last.length - 1] ?? ''
-            if (stopText && last.some((o) => o.toLowerCase().includes(stopText))) break
+  /** One model call with transient-error retries; adds usage and cost to the step and the run. */
+  const produceText = async (stepRun: StepRun, resolved: ResolvedProvider, system: string, ctx: Ctx): Promise<void> => {
+    const maxRetries = options.maxRetries ?? 2
+    let attempt = 0
+    let usage: Usage = ZERO
+    for (;;) {
+      checkAbort(ctx)
+      stepRun.output = ''
+      let reported = false
+      try {
+        for await (const chunk of resolved.provider.generate({
+          system: system || undefined,
+          prompt: stepRun.prompt as string,
+          model: resolved.model,
+          cwd: factory.context.projectPath,
+          signal: ctx.signal
+        })) {
+          if (chunk.type === 'text') {
+            stepRun.output += chunk.text
+            await emit({ type: 'step.delta', path: stepRun.path, text: chunk.text })
+          } else {
+            reported = true
+            usage = addUsage(usage, { inputTokens: chunk.usage.inputTokens, outputTokens: chunk.usage.outputTokens })
           }
-          loopRun.status = 'succeeded'
-        } catch (error) {
-          loopRun.status = error instanceof Stop && error.status === 'cancelled' ? 'cancelled' : 'failed'
-          loopRun.error = errorMessage(error)
-          throw error
-        } finally {
-          loopRun.finishedAt = Date.now()
-          await emit({ type: 'step.finished', step: { ...loopRun } })
         }
-        continue
+        if (!reported) usage = { inputTokens: estimateTokens(stepRun.prompt ?? ''), outputTokens: estimateTokens(stepRun.output) }
+        break
+      } catch (error) {
+        if (ctx.signal.aborted || isAbort(error)) throw cancelStop(ctx)
+        const retryable = error instanceof AppError && error.retryable && stepRun.output === ''
+        if (retryable && attempt < maxRetries) {
+          attempt++
+          await sleep((options.retryDelayMs ?? 1500) * attempt, ctx.signal)
+          continue
+        }
+        throw new Stop('failed', errorMessage(error))
       }
-      await runLeaf(step, path, iteration)
     }
+    const cost = costOf(usage, priceFor(resolved.pricing, resolved.model))
+    const priced: Usage = cost === undefined ? usage : { ...usage, costUsd: cost }
+    stepRun.usage = addUsage(stepRun.usage ?? ZERO, priced)
+    run.usage = addUsage(run.usage, priced)
+  }
+
+  /** One shell command in the project folder. Output is `<captured output>\nexit code: N`. */
+  const produceCommand = async (step: Step, stepRun: StepRun, command: string, ctx: Ctx): Promise<void> => {
+    const cwd = factory.context.projectPath
+    if (!cwd) throw new Stop('failed', 'This command step needs a project folder. Choose one on the Context tab.')
+    const timeoutSec = step.timeoutSec ?? DEFAULT_COMMAND_TIMEOUT_SEC
+    stepRun.output = ''
+    stepRun.exitCode = undefined
+
+    let streamed = ''
+    let deltas: Promise<void> = Promise.resolve()
+    const queue = (text: string) => {
+      deltas = deltas.then(() => emit({ type: 'step.delta', path: stepRun.path, text }))
+      deltas.catch(() => undefined) // surfaced when awaited below
+    }
+    let result: CommandResult
+    try {
+      result = await host.runCommand(command, {
+        cwd,
+        timeoutMs: timeoutSec * 1000,
+        signal: ctx.signal,
+        onData: (text) => {
+          streamed += text
+          stepRun.output = streamed
+          queue(text)
+        }
+      })
+    } catch (error) {
+      if (ctx.signal.aborted || isAbort(error)) throw cancelStop(ctx)
+      throw new Stop('failed', errorMessage(error))
+    }
+    await deltas
+    if (ctx.signal.aborted) {
+      stepRun.output = result.output
+      throw cancelStop(ctx)
+    }
+
+    const exitLine = result.timedOut ? `timed out after ${timeoutSec}s` : `exit code: ${result.exitCode ?? 'none (terminated)'}`
+    const text = `${result.output}${result.output && !result.output.endsWith('\n') ? '\n' : ''}${exitLine}`
+    if (text.startsWith(streamed) && text.length > streamed.length) await emit({ type: 'step.delta', path: stepRun.path, text: text.slice(streamed.length) })
+    stepRun.output = text
+    stepRun.exitCode = result.exitCode
+    if (!step.allowFailure && (result.timedOut || result.exitCode !== 0))
+      throw new Stop('failed', result.timedOut ? `Command timed out after ${timeoutSec}s` : `Command exited with code ${result.exitCode ?? 'none (terminated)'}`)
+  }
+
+  /** A loop: its body, in order, up to `maxIterations` times or until `stopWhen` appears. */
+  const runLoop = async (step: Step, path: string, iteration: number | undefined, ctx: Ctx, previousIn: string): Promise<string> => {
+    let previous = previousIn
+    const loopRun: StepRun = { path, stepId: step.id, title: step.title, kind: 'loop', iteration, status: 'running', output: '', startedAt: Date.now() }
+    upsert(loopRun)
+    await emit({ type: 'step.started', step: { ...loopRun } })
+    const max = step.maxIterations ?? 3
+    const body = step.steps ?? []
+    const stopText = step.stopWhen?.trim().toLowerCase()
+    try {
+      for (let i = 1; i <= max; i++) {
+        const prefix = `${path}#${i}/`
+        previous = await runSteps(body, prefix, ctx, previous, i)
+        const produced = body
+          .map((s) => run.stepRuns.find((r) => r.path === `${prefix}${s.id}` && r.status === 'succeeded')?.output)
+          .filter((o): o is string => o !== undefined)
+        loopRun.output = produced[produced.length - 1] ?? ''
+        if (stopText && produced.some((o) => o.toLowerCase().includes(stopText))) break
+      }
+      loopRun.status = 'succeeded'
+    } catch (error) {
+      loopRun.status = error instanceof Stop && error.status === 'cancelled' ? 'cancelled' : 'failed'
+      loopRun.error = errorMessage(error)
+      throw error
+    } finally {
+      loopRun.finishedAt = Date.now()
+      await emit({ type: 'step.finished', step: { ...loopRun } })
+    }
+    return previous
+  }
+
+  /**
+   * Children run concurrently and all see `previous` as it was when the group started. The first
+   * failure aborts the siblings through a shared controller. The group's output is the children's
+   * outputs as `### <title>` sections in declaration order.
+   */
+  const runParallel = async (step: Step, path: string, iteration: number | undefined, ctx: Ctx, previous: string): Promise<string> => {
+    const groupRun: StepRun = { path, stepId: step.id, title: step.title, kind: 'parallel', iteration, status: 'running', output: '', startedAt: Date.now() }
+    upsert(groupRun)
+    await emit({ type: 'step.started', step: { ...groupRun } })
+
+    const controller = new AbortController()
+    const group = { siblingStopped: false }
+    const childCtx: Ctx = { signal: controller.signal, group }
+    const onParentAbort = () => controller.abort()
+    if (ctx.signal.aborted) controller.abort()
+    else ctx.signal.addEventListener('abort', onParentAbort, { once: true })
+
+    const children = step.steps ?? []
+    const ran: (string | undefined)[] = new Array(children.length).fill(undefined)
+    let firstError: unknown
+    let failed = false
+
+    await Promise.all(
+      children.map(async (child, index) => {
+        try {
+          const childPath = `${path}/${child.id}`
+          if (child.kind === 'loop' || child.kind === 'parallel') {
+            await skip(child, childPath, iteration, 'Loops and parallel groups cannot be nested inside a parallel step.')
+            return
+          }
+          checkAbort(childCtx)
+          if (await skipIfNeeded(child, childPath, iteration, previous)) return
+          ran[index] = await runLeaf(child, childPath, iteration, childCtx, previous)
+        } catch (error) {
+          if (!failed) {
+            failed = true
+            firstError = error
+            group.siblingStopped = !ctx.signal.aborted
+            controller.abort()
+          }
+        }
+      })
+    )
+    ctx.signal.removeEventListener('abort', onParentAbort)
+
+    // Aggregate what the children spent, whether or not the group succeeded.
+    const childRuns = children.map((c) => run.stepRuns.find((r) => r.path === `${path}/${c.id}`)).filter((r): r is StepRun => r !== undefined)
+    for (const r of childRuns) if (r.usage) groupRun.usage = addUsage(groupRun.usage ?? ZERO, r.usage)
+
+    groupRun.finishedAt = Date.now()
+    if (failed) {
+      const error = firstError instanceof Stop ? firstError : new Stop('failed', errorMessage(firstError))
+      groupRun.status = error.status === 'cancelled' ? 'cancelled' : 'failed'
+      groupRun.error = error.message
+      await emit({ type: 'step.finished', step: { ...groupRun } })
+      throw error
+    }
+
+    const sections = children.flatMap((c, i) => (ran[i] === undefined ? [] : [`### ${c.title}\n${ran[i]}`]))
+    groupRun.output = sections.join('\n\n')
+    groupRun.status = 'succeeded'
+    outputs.set(step.id, groupRun.output)
+    await emit({ type: 'step.finished', step: { ...groupRun } })
+    return sections.length > 0 ? groupRun.output : previous
+  }
+
+  /**
+   * Copy a seeded top-level step (and the children it owns) into this run, restoring `outputs`.
+   * Returns the `previous` to continue with, or undefined when there is no usable seed for this step.
+   */
+  const reuseSeed = async (step: Step, path: string, previous: string, seeds: StepRun[]): Promise<string | undefined> => {
+    const self = seeds.find((s) => s.path === path && s.stepId === step.id && (s.status === 'succeeded' || s.status === 'skipped'))
+    if (!self) return undefined
+    let lastChildOutput: string | undefined
+    for (const original of seeds) {
+      if (original.path !== path && !original.path.startsWith(`${path}#`) && !original.path.startsWith(`${path}/`)) continue
+      const copy = structuredClone(original)
+      upsert(copy)
+      if (copy.status === 'succeeded') {
+        if (copy.path !== path) lastChildOutput = copy.output
+        if (!(copy.path === path && copy.kind === 'loop')) outputs.set(copy.stepId, copy.output)
+      }
+      await emit({ type: 'step.finished', step: { ...copy } })
+    }
+    if (self.status !== 'succeeded') return previous
+    if (self.kind === 'loop') return lastChildOutput ?? previous
+    if (self.kind === 'parallel') return self.output || previous
+    return self.output
+  }
+
+  const runSteps = async (steps: Step[], prefix: string, ctx: Ctx, previousIn: string, iteration?: number, seeds?: StepRun[]): Promise<string> => {
+    let previous = previousIn
+    let seeding = seeds !== undefined && seeds.length > 0
+    for (const step of steps) {
+      checkAbort(ctx)
+      const path = `${prefix}${step.id}`
+      if (seeding && seeds) {
+        const restored = await reuseSeed(step, path, previous, seeds)
+        if (restored !== undefined) {
+          previous = restored
+          continue
+        }
+        seeding = false // everything from the first unfinished step on runs for real
+      }
+      if (await skipIfNeeded(step, path, iteration, previous)) continue
+      if (step.kind === 'loop') previous = await runLoop(step, path, iteration, ctx, previous)
+      else if (step.kind === 'parallel') previous = await runParallel(step, path, iteration, ctx, previous)
+      else previous = await runLeaf(step, path, iteration, ctx, previous)
+    }
+    return previous
   }
 
   try {
     if (factory.steps.every((s) => s.disabled)) throw new Stop('failed', 'This factory has no enabled steps.')
-    await runSteps(factory.steps, '')
+    await runSteps(factory.steps, '', { signal: options.signal }, '', undefined, options.seed)
     run.status = 'succeeded'
   } catch (error) {
     if (error instanceof Stop) {
@@ -290,7 +680,7 @@ export async function executeRun(options: ExecuteOptions): Promise<Run> {
   return run
 }
 
-export function createRun(factory: Factory, input: string): Run {
+export function createRun(factory: Factory, input: string, extra: { trigger?: RunTrigger; resumedFrom?: string } = {}): Run {
   return {
     id: newId('run'),
     factoryId: factory.id,
@@ -300,7 +690,9 @@ export function createRun(factory: Factory, input: string): Run {
     startedAt: Date.now(),
     stepRuns: [],
     usage: { inputTokens: 0, outputTokens: 0 },
-    factory: structuredClone(factory)
+    factory: structuredClone(factory),
+    ...(extra.trigger ? { trigger: extra.trigger } : {}),
+    ...(extra.resumedFrom ? { resumedFrom: extra.resumedFrom } : {})
   }
 }
 

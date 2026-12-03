@@ -1,7 +1,8 @@
 import type { ApprovalDecision, StartRunOptions } from '@shared/api'
-import type { Factory, Run, RunEvent, RunSummary, StepRun } from '@shared/domain'
+import type { Factory, Run, RunEvent, RunSummary, RunTrigger, StepRun } from '@shared/domain'
 import { AppError } from '../errors'
-import type { DistributiveOmit, RunStore } from '../store/stores'
+import type { DistributiveOmit } from '../store/stores'
+import { RunStore } from '../store/stores'
 import { createRun, executeRun, type EngineEvent, type EngineHost, type ResolvedProvider } from './engine'
 
 export interface RunManagerDeps {
@@ -9,6 +10,8 @@ export interface RunManagerDeps {
   getFactory(id: string): Promise<Factory | null>
   resolveProvider: EngineHost['resolveProvider']
   buildFiles: EngineHost['buildFiles']
+  buildDiff: EngineHost['buildDiff']
+  runCommand: EngineHost['runCommand']
   buildMemory: EngineHost['buildMemory']
   remember: EngineHost['remember']
   maxRunsKept(): Promise<number>
@@ -46,25 +49,39 @@ export class RunManager {
     }
   }
 
-  async start(options: StartRunOptions): Promise<{ runId: string }> {
+  async start(options: StartRunOptions, trigger: RunTrigger = 'manual'): Promise<{ runId: string }> {
     const factory = await this.deps.getFactory(options.factoryId)
     if (!factory) throw new AppError('Factory not found.', 'not-found')
     if (!options.input.trim()) throw new AppError('Describe the task before running.', 'invalid')
-    return this.launch(factory, options.input, { providerId: options.providerId, model: options.model })
+    return this.launch(factory, options.input, { providerId: options.providerId, model: options.model }, { trigger })
   }
 
   async rerun(runId: string): Promise<{ runId: string }> {
     const previous = await this.deps.runs.get(runId)
     if (!previous) throw new AppError('Run not found.', 'not-found')
-    return this.launch(previous.factory, previous.input, {})
+    return this.launch(previous.factory, previous.input, {}, { trigger: 'rerun' })
+  }
+
+  /**
+   * New run from a failed or cancelled one: same factory snapshot and input, the old run's
+   * succeeded top-level steps reused as-is, execution continuing at the first unfinished step.
+   * (A loop or group that did not finish restarts from its beginning.)
+   */
+  async resume(runId: string): Promise<{ runId: string }> {
+    const previous = await this.deps.runs.get(runId)
+    if (!previous) throw new AppError('Run not found.', 'not-found')
+    if (this.active.has(runId) || (previous.status !== 'failed' && previous.status !== 'cancelled'))
+      throw new AppError('Only a failed or cancelled run can be resumed.', 'invalid')
+    return this.launch(previous.factory, previous.input, {}, { trigger: 'resume', resumedFrom: previous.id, seed: previous.stepRuns })
   }
 
   private async launch(
     factory: Factory,
     input: string,
-    override: { providerId?: string; model?: string }
+    override: { providerId?: string; model?: string },
+    extra: { trigger: RunTrigger; resumedFrom?: string; seed?: StepRun[] }
   ): Promise<{ runId: string }> {
-    const run = createRun(factory, input)
+    const run = createRun(factory, input, { trigger: extra.trigger, resumedFrom: extra.resumedFrom })
     const active: ActiveRun = {
       run,
       controller: new AbortController(),
@@ -79,20 +96,25 @@ export class RunManager {
     const host: EngineHost = {
       resolveProvider: (selector, f) => this.deps.resolveProvider(selector, f),
       buildFiles: (f) => this.deps.buildFiles(f),
+      buildDiff: (f) => this.deps.buildDiff(f),
+      runCommand: (command, options) => this.deps.runCommand(command, options),
       buildMemory: (f) => this.deps.buildMemory(f),
       remember: (f, step: StepRun, text) => this.deps.remember(f, step, text),
-      requestApproval: (path, gate) =>
+      requestApproval: (path, gate, signal) =>
         new Promise<ApprovalDecision>((resolve, reject) => {
+          const signals = signal ? [active.controller.signal, signal] : [active.controller.signal]
+          const cleanup = () => signals.forEach((s) => s.removeEventListener('abort', onAbort))
           const onAbort = () => {
+            cleanup()
             active.pending.delete(path)
             reject(new AppError('Cancelled', 'cancelled'))
           }
-          if (active.controller.signal.aborted) return onAbort()
-          active.controller.signal.addEventListener('abort', onAbort, { once: true })
+          if (signals.some((s) => s.aborted)) return onAbort()
+          signals.forEach((s) => s.addEventListener('abort', onAbort, { once: true }))
           active.pending.set(path, {
             gate,
             resolve: (decision) => {
-              active.controller.signal.removeEventListener('abort', onAbort)
+              cleanup()
               active.pending.delete(path)
               resolve(decision)
             }
@@ -101,7 +123,7 @@ export class RunManager {
       emit: (event) => this.record(active, event as EngineEvent)
     }
 
-    active.done = executeRun({ run, host, signal: active.controller.signal, override }).then(async (finished) => {
+    active.done = executeRun({ run, host, signal: active.controller.signal, override, seed: extra.seed }).then(async (finished) => {
       await this.record(active, { type: 'run.finished', status: finished.status, error: finished.error, usage: finished.usage })
       await this.deps.runs.save(finished)
       this.active.delete(run.id)
@@ -134,16 +156,7 @@ export class RunManager {
   }
 
   listActive(): RunSummary[] {
-    return [...this.active.values()].map((a) => ({
-      id: a.run.id,
-      factoryId: a.run.factoryId,
-      factoryName: a.run.factoryName,
-      status: a.run.status,
-      startedAt: a.run.startedAt,
-      usage: a.run.usage,
-      input: a.run.input.slice(0, 280),
-      stepCount: a.run.stepRuns.length
-    }))
+    return [...this.active.values()].map((a) => ({ ...RunStore.summarize(a.run), usage: { ...a.run.usage } }))
   }
 
   isActive(runId: string): boolean {

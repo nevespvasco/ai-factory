@@ -1,49 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { ApprovalDecision } from '../src/shared/api'
-import { FactorySchema, type Factory, type RunEvent, type Step } from '../src/shared/domain'
-import { createRun, executeRun, type EngineEvent, type EngineHost } from '../src/core/engine/engine'
+import type { RunEvent } from '../src/shared/domain'
+import { executeRun, type EngineEvent } from '../src/core/engine/engine'
 import { AppError } from '../src/core/errors'
-import type { Chunk, GenerateRequest, ModelProvider } from '../src/core/providers/types'
-
-const step = (s: Partial<Step> & Pick<Step, 'id' | 'prompt'>): Step => ({
-  title: s.id, kind: 'custom', system: '', gate: 'none', remember: false, disabled: false, ...s
-})
-
-function factory(steps: Step[], extra: Partial<Factory> = {}): Factory {
-  return FactorySchema.parse({ id: 'f1', name: 'Test', createdAt: 1, updatedAt: 1, steps, ...extra })
-}
-
-type Script = (req: GenerateRequest, call: number) => string | Error | Promise<string | Error>
-
-function scripted(script: Script): ModelProvider & { requests: GenerateRequest[] } {
-  const requests: GenerateRequest[] = []
-  return {
-    id: 'fake', name: 'Fake', requests,
-    async *generate(req): AsyncGenerator<Chunk> {
-      requests.push(req)
-      const out = await script(req, requests.length)
-      if (out instanceof Error) throw out
-      for (const part of out.match(/.{1,5}/gs) ?? []) yield { type: 'text', text: part }
-      yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 5 } }
-    }
-  }
-}
-
-function host(provider: ModelProvider, extra: Partial<EngineHost> = {}) {
-  const events: EngineEvent[] = []
-  const h: EngineHost = {
-    resolveProvider: async (sel) => ({ provider, providerId: sel.providerId ?? 'fake', providerName: 'Fake', model: sel.model }),
-    buildFiles: async () => 'FILES',
-    buildMemory: async () => 'MEMORY',
-    remember: async () => 'mem_1',
-    requestApproval: async () => ({ action: 'approve' }),
-    emit: (e) => void events.push(e),
-    ...extra
-  }
-  return { h, events }
-}
-
-const run = (f: Factory, input = 'task') => createRun(f, input)
+import type { ModelProvider } from '../src/core/providers/types'
+import { factory, host, run, scripted, step } from './engine-helpers'
 
 describe('executeRun', () => {
   it('runs steps in order and threads outputs through templates', async () => {

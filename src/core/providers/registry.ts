@@ -46,7 +46,7 @@ export class ProviderRegistry {
     return { ...config, hasSecret: await this.secrets.has(id) }
   }
 
-  private async isUsable(config: ProviderConfig): Promise<boolean> {
+  async isUsable(config: ProviderConfig): Promise<boolean> {
     if (!config.enabled) return false
     if (config.kind === 'cli') return !!config.command && findExecutable(config.command) !== null
     return !config.requiresKey || (await this.secrets.has(config.id))
@@ -80,7 +80,8 @@ export class ProviderRegistry {
       provider: createProvider(config, secret, this.fetchImpl),
       providerId: config.id,
       providerName: config.name,
-      model
+      model,
+      ...(config.pricing ? { pricing: config.pricing } : {})
     }
   }
 

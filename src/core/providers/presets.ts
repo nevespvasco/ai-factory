@@ -93,6 +93,8 @@ export const PRESET_PROVIDERS: ProviderConfig[] = [
     args: [],
     promptVia: 'stdin',
     timeoutSec: 900,
+    // Local inference costs nothing per token. Hosted prices are deliberately not shipped: they change, and the user enters their own.
+    pricing: { '*': { inputPerMTok: 0, outputPerMTok: 0 } },
     builtin: true
   }
 ]

@@ -9,6 +9,10 @@ const ENGINEER =
 const FILE_RULE =
   'When you propose file contents, put each file in its own fenced code block whose info string names the path, for example ```ts file=src/example.ts, and include the complete new file content.'
 
+/** What a review looks at: the selected files, or, when none are selected, the working-tree diff. */
+const REVIEW_SUBJECT =
+  'Selected files (the project tree only, if no files were chosen):\n{{files}}\n\nUncommitted changes (git diff; empty when there is no repository or nothing changed):\n{{diff}}\n\nIf files are selected, review them. If none are selected, review the uncommitted changes above.'
+
 export const TEMPLATES: FactoryTemplate[] = [
   {
     id: 'feature',
@@ -103,7 +107,7 @@ export const TEMPLATES: FactoryTemplate[] = [
   {
     id: 'review',
     name: 'Code review',
-    description: 'A structured review of the selected files: correctness, security, design and tests.',
+    description: 'A structured review of the selected files, or of your uncommitted changes when no files are selected: correctness, security, design and tests.',
     category: 'quality',
     inputHint: 'What changed and what should the review focus on?…',
     outline: ['Correctness and security pass', 'Design and maintainability pass', 'Consolidated review with severity'],
@@ -112,16 +116,86 @@ export const TEMPLATES: FactoryTemplate[] = [
       step({
         id: 'correctness', title: 'Correctness and security', kind: 'review',
         system: 'You are a rigorous reviewer. Cite file and line when you can. Do not invent problems.',
-        prompt: `Review for bugs, unhandled errors, race conditions, injection and authentication/authorisation issues.\n\nFocus:\n{{input}}\n\nCode:\n{{files}}`
+        prompt: `Review for bugs, unhandled errors, race conditions, injection and authentication/authorisation issues.\n\nFocus:\n{{input}}\n\n${REVIEW_SUBJECT}`
       }),
       step({
         id: 'design', title: 'Design and maintainability', kind: 'review',
         system: 'You are a rigorous reviewer. Cite file and line when you can. Do not invent problems.',
-        prompt: `Review for design problems: unclear ownership, duplication, leaky abstractions, naming, missing tests.\n\nFocus:\n{{input}}\n\nCode:\n{{files}}`
+        prompt: `Review for design problems: unclear ownership, duplication, leaky abstractions, naming, missing tests.\n\nFocus:\n{{input}}\n\n${REVIEW_SUBJECT}`
       }),
       step({
         id: 'report', title: 'Consolidated review', kind: 'document',
         prompt: `Merge both reviews into one report. Group findings as Blocking / Should fix / Nice to have, de-duplicate, and keep each finding to two sentences with a suggested fix.\n\nCorrectness and security:\n{{steps.correctness.output}}\n\nDesign:\n{{steps.design.output}}`
+      })
+    ]
+  },
+  {
+    id: 'test-fix',
+    name: 'Test-and-fix loop',
+    description:
+      'Generate a change, run your tests, and let the model fix failures until they pass (at most 3 rounds). Command steps pause for your approval unless you trust commands on the factory.',
+    category: 'fix',
+    inputHint: 'Describe the change to make, or the failing behaviour to fix…',
+    outline: ['Generate the change', 'Run the tests (command)', 'If they fail: fix → re-run, up to 3 rounds'],
+    context: { includeTree: true, include: ['src'] },
+    steps: [
+      step({
+        id: 'generate', title: 'Generate the change', kind: 'generate', system: ENGINEER,
+        prompt: `Task:\n{{input}}\n\nProject context:\n{{files}}\n\nImplement the task.\n\n${FILE_RULE}`
+      }),
+      step({
+        id: 'test', title: 'Run tests', kind: 'command', command: 'npm test', allowFailure: true, timeoutSec: 600,
+        prompt: '',
+        // Edit the command to match your project. It is never templated, so model output cannot change it.
+      }),
+      step({
+        id: 'fixloop', title: 'Fix until the tests pass', kind: 'loop', prompt: '', maxIterations: 3, stopWhen: 'exit code: 0',
+        when: { source: 'test', op: 'not-contains', value: 'exit code: 0' },
+        steps: [
+          step({
+            id: 'fix', title: 'Fix the failures', kind: 'refine', system: ENGINEER,
+            prompt: `The tests failed. Fix the code so they pass, changing as little as possible.\n\nTask:\n{{input}}\n\nOriginal implementation:\n{{steps.generate.output}}\n\nYour previous fix (empty in the first round; if present, build on it):\n{{steps.fix.output}}\n\nTest output of the first run:\n{{steps.test.output}}\n\nTest output after your previous fix (empty in the first round):\n{{steps.retest.output}}\n\nProject context:\n{{files}}\n\n${FILE_RULE} Do not quote the words "exit code" in your answer.`
+          }),
+          step({
+            id: 'retest', title: 'Re-run tests', kind: 'command', command: 'npm test', allowFailure: true, timeoutSec: 600,
+            prompt: ''
+          })
+        ]
+      })
+    ]
+  },
+  {
+    id: 'parallel-review',
+    name: 'Parallel review',
+    description: 'Security, performance and maintainability reviewers work at the same time, then a final step merges their findings.',
+    category: 'quality',
+    inputHint: 'What changed and what should the reviewers focus on?…',
+    outline: ['Security, performance and maintainability reviews run in parallel', 'Synthesise one prioritised report'],
+    context: { includeTree: true, include: [] },
+    steps: [
+      step({
+        id: 'reviews', title: 'Parallel reviews', kind: 'parallel', prompt: '',
+        steps: [
+          step({
+            id: 'security', title: 'Security', kind: 'review',
+            system: 'You are a security reviewer. Cite file and line when you can. Report only real, exploitable problems and say how to fix them.',
+            prompt: `Review for injection, authentication/authorisation gaps, unsafe file or process handling, secrets in code and unsafe deserialisation.\n\nFocus:\n{{input}}\n\n${REVIEW_SUBJECT}`
+          }),
+          step({
+            id: 'performance', title: 'Performance', kind: 'review',
+            system: 'You are a performance reviewer. Cite file and line when you can. Do not suggest micro-optimisations without a reason they matter.',
+            prompt: `Review for needless work in hot paths, N+1 access patterns, blocking calls, unbounded memory growth and missing caching or batching.\n\nFocus:\n{{input}}\n\n${REVIEW_SUBJECT}`
+          }),
+          step({
+            id: 'maintainability', title: 'Maintainability', kind: 'review',
+            system: 'You are a maintainability reviewer. Cite file and line when you can. Prefer a few important findings over a long list.',
+            prompt: `Review for unclear ownership, duplication, leaky abstractions, confusing names and missing tests.\n\nFocus:\n{{input}}\n\n${REVIEW_SUBJECT}`
+          })
+        ]
+      }),
+      step({
+        id: 'synthesis', title: 'Synthesis', kind: 'document',
+        prompt: `Merge the three reviews into one report. Group findings as Blocking / Should fix / Nice to have, remove duplicates, keep each finding to two sentences with a suggested fix, and finish with a one-paragraph verdict.\n\n{{steps.reviews.output}}`
       })
     ]
   },

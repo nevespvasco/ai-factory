@@ -72,7 +72,7 @@ export class ProviderStore {
     const byId = new Map(saved.map((p) => [p.id, p]))
     const merged = PRESET_PROVIDERS.map((preset) => {
       const mine = byId.get(preset.id)
-      return mine ? { ...mine, builtin: true } : preset
+      return mine ? { ...mine, pricing: mine.pricing ?? preset.pricing, builtin: true } : preset
     })
     const custom = saved.filter((p) => !PRESET_PROVIDERS.some((preset) => preset.id === p.id))
     return [...merged, ...custom]
@@ -178,6 +178,12 @@ export class RunStore {
 
   static summarize(run: Run): RunSummary {
     const failed = run.stepRuns.find((s) => s.status === 'failed')
+    const models: string[] = []
+    for (const step of run.stepRuns) {
+      if (!step.providerName) continue
+      const label = step.model ? `${step.providerName} · ${step.model}` : step.providerName
+      if (!models.includes(label)) models.push(label)
+    }
     return {
       id: run.id,
       factoryId: run.factoryId,
@@ -188,7 +194,9 @@ export class RunStore {
       usage: run.usage,
       input: run.input.slice(0, 280),
       stepCount: run.stepRuns.length,
-      failedStep: failed?.title
+      failedStep: failed?.title,
+      models,
+      ...(run.trigger ? { trigger: run.trigger } : {})
     }
   }
 
