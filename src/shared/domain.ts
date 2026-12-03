@@ -71,6 +71,12 @@ export const ProviderConfigSchema = z.object({
 })
 export type ProviderConfig = z.infer<typeof ProviderConfigSchema>
 
+/** In the user's list (every custom provider, and the shipped presets the user has added). */
+export const isProviderAdded = (provider: { added?: boolean }): boolean => provider.added !== false
+
+/** The providers shown in Settings → Providers and offered as the default provider. */
+export const listedProviders = <T extends { added?: boolean }>(providers: readonly T[]): T[] => providers.filter(isProviderAdded)
+
 /** Provider as shown in the UI: config plus secret presence. */
 export interface ProviderView extends ProviderConfig {
   hasSecret: boolean
