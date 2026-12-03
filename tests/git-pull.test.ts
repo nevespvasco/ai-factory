@@ -1,45 +1,14 @@
-import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { gitBranches, gitFetch, gitPull } from '../src/core/git'
+import { git, hasGit, projectWithRemote } from './git-helpers'
 import { tempDir } from './helpers'
 
-const hasGit = (() => {
-  try {
-    execFileSync('git', ['--version'], { stdio: 'ignore' })
-    return true
-  } catch {
-    return false
-  }
-})()
-
-const git = (cwd: string, ...args: string[]) =>
-  execFileSync('git', ['-c', 'commit.gpgsign=false', ...args], {
-    cwd,
-    encoding: 'utf8',
-    env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
-  }).trim()
-
-/**
- * `work` is the project (on `main`, tracking `origin`), `other` is a second clone that pushes new commits, and `origin` is a
- * local bare repository laid out as `<root>/acme/api.git` so that it reads as `acme/api`.
- */
+/** `work` is the project, `other` is a second clone that pushes new commits, and `origin` is a local bare repository. */
 async function fixture() {
-  const root = await tempDir('aif-pull-')
-  const bare = join(root, 'acme', 'api.git')
-  await mkdir(bare, { recursive: true })
-  git(bare, 'init', '-q', '--bare', '-b', 'main')
-  const work = join(root, 'work')
-  await mkdir(work)
-  git(work, 'init', '-q', '-b', 'main')
-  git(work, 'config', 'core.hooksPath', '/dev/null')
-  await writeFile(join(work, 'a.txt'), 'one\n')
-  git(work, 'add', '.')
-  git(work, 'commit', '-q', '-m', 'init')
-  git(work, 'remote', 'add', 'origin', bare)
-  git(work, 'push', '-q', '-u', 'origin', 'main')
+  const { root, bare, work } = await projectWithRemote('aif-pull-')
   const other = join(root, 'other')
   git(root, 'clone', '-q', bare, other)
   git(other, 'config', 'core.hooksPath', '/dev/null')

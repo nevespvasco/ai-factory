@@ -260,7 +260,7 @@ export function createMockApi(): FactoryApi {
           current: git.branch,
           upstream: 'origin/main',
           remotes: [{ name: 'origin', repo: 'acme/api' }],
-          branches: [...git.remote].sort().map((branch) => ({ remote: 'origin', branch }))
+          branches: [...git.remote].sort((a, b) => a.localeCompare(b)).map((branch) => ({ remote: 'origin', branch }))
         }
 
   const readMockFile = (file: string): FileContent => {
