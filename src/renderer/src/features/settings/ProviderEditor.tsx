@@ -17,6 +17,7 @@ import { useCatalog } from '@/state/catalog'
 import { confirm } from '@/state/confirm'
 import { saveSettings } from '@/state/theme'
 import { toast } from '@/state/toasts'
+import { InfoTip } from '@/components/InfoTip'
 
 interface Props {
   provider: ProviderView | ProviderConfig
@@ -42,7 +43,8 @@ function PricingTable({ rows, onChange, errors, models }: { rows: PriceRow[]; on
     <section className="provider-section" aria-labelledby="pricing-heading">
       <h3 id="pricing-heading" className="provider-section__title">Pricing</h3>
       <p className="muted">
-        US dollars per <strong>million</strong> tokens. Used to estimate run cost and enforce factory budgets. Use <code>*</code> as the model for a fallback price. With no rows, runs on this provider are unpriced and show no cost.
+        US dollars per <strong>million</strong> tokens, used to estimate run cost.{' '}
+        <InfoTip topic="pricing" text="Prices also enforce factory budgets. Use * as the model for a fallback price. With no rows, runs on this provider are unpriced and show no cost." />
       </p>
       {rows.length > 0 ? (
         <table className="pricing">
@@ -142,7 +144,10 @@ function SecretSection({ provider }: { provider: ProviderView }) {
         <h3 id="secret-heading" className="provider-section__title">API key</h3>
         {provider.hasSecret ? <Badge tone="success" icon="lock">Key stored securely</Badge> : <Badge tone={provider.requiresKey ? 'warning' : 'neutral'} icon="key">{provider.requiresKey ? 'No key stored' : 'No key (not required)'}</Badge>}
       </div>
-      <p className="muted">Keys go straight to your OS keychain. They are never shown again, never written to settings files, and never exported.</p>
+      <p className="muted">
+        Keys go straight to your OS keychain and are never shown again.{' '}
+        <InfoTip topic="API keys" text="A key is never written to settings files and never exported." />
+      </p>
       <div className="row">
         <input
           className="input input--mono"
@@ -228,7 +233,8 @@ function DailyLimitsSection({ draft, isNew, onChange }: { draft: ProviderConfig;
     <section className="provider-section" aria-labelledby="provider-daily-heading">
       <h3 id="provider-daily-heading" className="provider-section__title">Daily limits</h3>
       <p className="muted">
-        Counted from local midnight for this provider alone, on top of the limits for all providers in Settings → General. A run that would call this provider is refused once one is reached. The token limit also works without prices, for example for a CLI on a subscription.
+        Counted from local midnight for this provider alone.{' '}
+        <InfoTip topic="this provider's daily limits" text="These come on top of the limits for all providers in Settings → General. A run that would call this provider is refused once one is reached. The token limit also works without prices, for example for a CLI on a subscription." />
       </p>
       <div className="form-row">
         <Field label="Daily budget (USD)" hint={draft.pricing ? 'Estimated cost today. Empty means no limit.' : 'Needs prices above: without them nothing is counted.'}>
@@ -351,7 +357,8 @@ export function ProviderEditor({ provider, isNew, onSaved, onCancelNew, onDelete
             </Field>
             <Field
               label="Arguments (one per line)"
-              hint={<>Use <code>{'{model}'}</code> where the chosen model should be substituted. Leave it out and use the model flag below instead if the tool prefers that.</>}
+              hint={<>Use <code>{'{model}'}</code> where the chosen model goes.</>}
+              info="Leave {model} out and use the model flag below instead if the tool prefers that."
             >
               {(id) => (
                 <textarea

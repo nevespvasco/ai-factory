@@ -10,7 +10,8 @@
  * provider (Settings → Providers). A run is refused at start only when a limit it would draw on is already reached;
  * a limit one more run is likely to pass is a warning the user can run through.
  */
-import { formatUsd, type Factory, type KindModels, type ModelChoice, type ProviderConfig, type Run, type Settings, type Step } from './domain'
+import { formatUsd } from './domain-helpers'
+import type { Factory, KindModels, ModelChoice, ProviderConfig, Run, Settings, Step } from './domain'
 import { isModelStepKind, resolveStepModel, type ProviderLike } from './model-strategy'
 
 export interface DailyLimit {
