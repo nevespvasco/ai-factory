@@ -21,6 +21,7 @@ npm run dev
 
 * Write tests for logic that has branches (engine, parsing, providers, path safety). Prefer driving the service
   layer (`tests/services.test.ts`) over mocking internals.
+* `npm run e2e` launches the built app against a fake model server; run it after touching main, preload or the run flow. Set `E2E_EXECUTABLE` to test a packaged build.
 * Keep commits focused; reference the issue (`#12`).
 * Provider integrations are tested against local mock servers or fake CLIs — never real accounts.
 

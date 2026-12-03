@@ -1,0 +1,74 @@
+import { useMemo } from 'react'
+import type { IconName } from '@/components/Icon'
+import { navigate, type Route } from '@/lib/router'
+import { useNewFactoryActions } from '@/features/factories/newFactory'
+import { toggleTheme } from '@/state/theme'
+import { useUi } from '@/state/ui'
+
+export type PaletteGroup = 'Actions' | 'Go to' | 'Factories' | 'Runs'
+
+export interface PaletteItem {
+  id: string
+  title: string
+  group: PaletteGroup
+  icon: IconName
+  detail?: string
+  shortcut?: string
+  keywords?: string
+  run(): void
+}
+
+type TopLevelRoute = Extract<Route, { page: 'factories' | 'history' | 'templates' | 'memory' | 'settings' }>
+
+export const PAGE_SHORTCUTS: { route: TopLevelRoute; label: string; icon: IconName; key: string }[] = [
+  { route: { page: 'factories' }, label: 'Factories', icon: 'layers', key: 'mod+1' },
+  { route: { page: 'history' }, label: 'History', icon: 'history', key: 'mod+2' },
+  { route: { page: 'templates' }, label: 'Templates', icon: 'grid', key: 'mod+3' },
+  { route: { page: 'memory' }, label: 'Memory', icon: 'database', key: 'mod+4' },
+  { route: { page: 'settings' }, label: 'Settings', icon: 'sliders', key: 'mod+5' }
+]
+
+/** Commands that do not depend on data: the same set backs the palette and the native menu. */
+export function useStaticCommands(): PaletteItem[] {
+  const actions = useNewFactoryActions()
+  const openPalette = useUi((s) => s.openPalette)
+  const setShortcutsOpen = useUi((s) => s.setShortcutsOpen)
+  const setNewFactoryOpen = useUi((s) => s.setNewFactoryOpen)
+  const toggleSidebar = useUi((s) => s.toggleSidebar)
+
+  return useMemo<PaletteItem[]>(
+    () => [
+      { id: 'new-factory', title: 'New factory', group: 'Actions', icon: 'plus', shortcut: 'mod+n', keywords: 'create blank', run: () => setNewFactoryOpen(true) },
+      { id: 'run-factory', title: 'Run factory…', group: 'Actions', icon: 'play', keywords: 'start execute', run: () => openPalette('run-factory') },
+      { id: 'import-file', title: 'Import workflow from file…', group: 'Actions', icon: 'upload', keywords: 'open json', run: () => void actions.fromFile() },
+      { id: 'import-text', title: 'Import workflow from pasted JSON…', group: 'Actions', icon: 'braces', keywords: 'paste', run: actions.fromText },
+      { id: 'open-settings', title: 'Open settings', group: 'Actions', icon: 'sliders', shortcut: 'mod+,', keywords: 'preferences providers', run: () => navigate({ page: 'settings' }) },
+      { id: 'toggle-theme', title: 'Toggle theme', group: 'Actions', icon: 'sun', keywords: 'dark light appearance', run: toggleTheme },
+      { id: 'toggle-sidebar', title: 'Toggle sidebar', group: 'Actions', icon: 'sidebar', shortcut: 'mod+b', run: toggleSidebar },
+      { id: 'shortcuts', title: 'Show keyboard shortcuts', group: 'Actions', icon: 'help', shortcut: '?', keywords: 'help cheat sheet', run: () => setShortcutsOpen(true) },
+      ...PAGE_SHORTCUTS.map<PaletteItem>((p) => ({
+        id: `go-${p.route.page}`,
+        title: `Go to ${p.label}`,
+        group: 'Go to',
+        icon: p.icon,
+        shortcut: p.key,
+        run: () => navigate(p.route)
+      }))
+    ],
+    // `actions` is rebuilt every render but only closes over stable store setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [openPalette, setShortcutsOpen, setNewFactoryOpen, toggleSidebar]
+  )
+}
+
+/** Case-insensitive token match; lower is better, -1 means no match. */
+export function scoreMatch(query: string, text: string): number {
+  const haystack = text.toLowerCase()
+  let score = 0
+  for (const token of query.toLowerCase().split(/\s+/).filter(Boolean)) {
+    const index = haystack.indexOf(token)
+    if (index === -1) return -1
+    score += index === 0 || haystack[index - 1] === ' ' ? index : index + 20
+  }
+  return score
+}

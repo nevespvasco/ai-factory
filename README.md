@@ -62,8 +62,9 @@ view then offers **Apply to project** with a create/overwrite confirmation. Ship
 | <kbd>Ctrl/⌘</kbd>+<kbd>K</kbd> | Command palette (every action, factory, run and page) |
 | <kbd>Ctrl/⌘</kbd>+<kbd>N</kbd> | New factory |
 | <kbd>Ctrl/⌘</kbd>+<kbd>Enter</kbd> | Run the current factory |
-| <kbd>Ctrl/⌘</kbd>+<kbd>1</kbd>…<kbd>5</kbd> | Go to Factories, Templates, History, Memory, Settings |
+| <kbd>Ctrl/⌘</kbd>+<kbd>1</kbd>…<kbd>5</kbd> | Go to Factories, History, Templates, Memory, Settings |
 | <kbd>Ctrl/⌘</kbd>+<kbd>,</kbd> | Settings |
+| <kbd>Ctrl/⌘</kbd>+<kbd>B</kbd> | Toggle sidebar |
 | <kbd>/</kbd> | Focus search |
 | <kbd>?</kbd> | Shortcut cheat sheet |
 | <kbd>Esc</kbd> | Close dialog / palette |
@@ -77,6 +78,7 @@ npm install
 npm run dev          # Electron with hot reload
 npm run dev:ui       # renderer only in a normal browser, backed by an in-memory mock API
 npm test             # unit + integration tests (no Electron needed)
+npm run e2e          # launches the built app in Electron and drives the real UI (needs a display or xvfb-run)
 npm run typecheck
 npm run build        # production bundles into out/
 ```

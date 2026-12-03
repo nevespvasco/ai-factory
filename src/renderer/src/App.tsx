@@ -1,0 +1,100 @@
+import { useEffect } from 'react'
+import { api } from '@/api'
+import { ConfirmHost } from '@/components/ConfirmHost'
+import { ErrorBoundary } from '@/components/ErrorBoundary'
+import { Toasts } from '@/components/Toasts'
+import { FactoryWorkspace } from '@/features/factories/FactoryWorkspace'
+import { FactoriesPage } from '@/features/factories/FactoriesPage'
+import { NewFactoryHost } from '@/features/factories/newFactory'
+import { HistoryPage } from '@/features/history/HistoryPage'
+import { MemoryPage } from '@/features/memory/MemoryPage'
+import { CommandPalette } from '@/features/palette/CommandPalette'
+import { useStaticCommands } from '@/features/palette/commands'
+import { ShortcutsDialog } from '@/features/palette/ShortcutsDialog'
+import { SettingsPage } from '@/features/settings/SettingsPage'
+import { Sidebar } from '@/features/shell/Sidebar'
+import { useGlobalHotkeys } from '@/features/shell/useGlobalHotkeys'
+import { TemplatesPage } from '@/features/templates/TemplatesPage'
+import { useRoute, type Route } from '@/lib/router'
+import { useCatalog } from '@/state/catalog'
+import { startRunSync, useAwaitingCount } from '@/state/runs'
+import { useApplyAppearance } from '@/state/theme'
+import { useUi } from '@/state/ui'
+import type { MenuCommand } from '@shared/api'
+
+function Page({ route }: { route: Route }) {
+  switch (route.page) {
+    case 'factories':
+      return <FactoriesPage />
+    case 'factory':
+      return <FactoryWorkspace key={route.id} id={route.id} tab={route.tab} runId={route.runId} />
+    case 'history':
+      return <HistoryPage runId={route.runId} />
+    case 'templates':
+      return <TemplatesPage />
+    case 'memory':
+      return <MemoryPage />
+    case 'settings':
+      return <SettingsPage />
+  }
+}
+
+const MENU_TO_COMMAND: Partial<Record<MenuCommand, string>> = {
+  'new-factory': 'new-factory',
+  'import-factory': 'import-file',
+  'open-settings': 'open-settings',
+  'toggle-theme': 'toggle-theme'
+}
+
+function useMenuCommands(): void {
+  const commands = useStaticCommands()
+  useEffect(
+    () =>
+      api.onMenuCommand((command) => {
+        if (command === 'open-palette') useUi.getState().openPalette()
+        else commands.find((c) => c.id === MENU_TO_COMMAND[command])?.run()
+      }),
+    [commands]
+  )
+}
+
+export function App() {
+  const route = useRoute()
+  const collapsed = useUi((s) => s.sidebarCollapsed)
+  const awaiting = useAwaitingCount()
+  useApplyAppearance()
+  useGlobalHotkeys(route)
+  useMenuCommands()
+
+  useEffect(() => {
+    const catalog = useCatalog.getState()
+    void catalog.loadSettings()
+    void catalog.loadFactories()
+    void catalog.loadProviders()
+    void catalog.loadAppInfo()
+    return startRunSync()
+  }, [])
+
+  useEffect(() => {
+    document.title = awaiting > 0 ? `(${awaiting}) AI Factory` : 'AI Factory'
+  }, [awaiting])
+
+  const routeKey = route.page === 'factory' ? `factory/${route.id}` : route.page
+
+  return (
+    <div className={`app${collapsed ? ' app--collapsed' : ''}`}>
+      <a className="skip-link" href="#main">Skip to content</a>
+      <Sidebar />
+      <main id="main" className="main" tabIndex={-1}>
+        <ErrorBoundary resetKey={routeKey}>
+          <Page route={route} />
+        </ErrorBoundary>
+      </main>
+      <CommandPalette />
+      <ShortcutsDialog />
+      <NewFactoryHost />
+      <ConfirmHost />
+      <Toasts />
+    </div>
+  )
+}

@@ -2,9 +2,9 @@ import { readJson, writeJson } from './fs-util'
 
 /** Encrypts/decrypts secrets; the Electron main process supplies an OS-keychain-backed cipher. */
 export interface Cipher {
-  readonly backend: 'os-keychain' | 'basic-text' | 'unavailable'
-  encrypt(plain: string): Buffer
-  decrypt(data: Buffer): string
+  backend(): Promise<'os-keychain' | 'basic-text' | 'unavailable'>
+  encrypt(plain: string): Promise<Buffer>
+  decrypt(data: Buffer): Promise<string>
 }
 
 export interface SecretStore {
@@ -12,7 +12,7 @@ export interface SecretStore {
   get(id: string): Promise<string | undefined>
   set(id: string, secret: string): Promise<void>
   delete(id: string): Promise<void>
-  readonly backend: Cipher['backend']
+  backend(): ReturnType<Cipher['backend']>
 }
 
 /** Secrets live in their own file, separate from provider config, encrypted per entry. */
@@ -24,8 +24,8 @@ export class FileSecretStore implements SecretStore {
     private readonly cipher: Cipher
   ) {}
 
-  get backend(): Cipher['backend'] {
-    return this.cipher.backend
+  backend(): ReturnType<Cipher['backend']> {
+    return this.cipher.backend()
   }
 
   private async load(): Promise<Record<string, string>> {
@@ -41,17 +41,17 @@ export class FileSecretStore implements SecretStore {
     const entry = (await this.load())[id]
     if (entry === undefined) return undefined
     try {
-      return this.cipher.decrypt(Buffer.from(entry, 'base64'))
+      return await this.cipher.decrypt(Buffer.from(entry, 'base64'))
     } catch {
       return undefined // keychain changed or data corrupted: treat as missing
     }
   }
 
   async set(id: string, secret: string): Promise<void> {
-    if (this.cipher.backend === 'unavailable')
+    if ((await this.cipher.backend()) === 'unavailable')
       throw new Error('Secure storage is unavailable on this system, so the key cannot be saved.')
     const entries = await this.load()
-    entries[id] = this.cipher.encrypt(secret).toString('base64')
+    entries[id] = (await this.cipher.encrypt(secret)).toString('base64')
     await writeJson(this.file, entries)
   }
 

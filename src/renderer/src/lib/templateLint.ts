@@ -1,0 +1,72 @@
+export interface TemplateVariable {
+  name: string
+  description: string
+  loopOnly?: boolean
+}
+
+export const BASE_VARIABLES: readonly TemplateVariable[] = [
+  { name: 'input', description: 'The task text entered when the factory is run' },
+  { name: 'memory', description: 'Saved memory entries (global and for this factory)' },
+  { name: 'files', description: 'The project context block (see the Context tab)' },
+  { name: 'previous', description: 'Output of the previous step; in loops, of the previous body step or iteration' },
+  { name: 'iteration', description: 'Current loop iteration, starting at 1', loopOnly: true }
+]
+
+export interface LintContext {
+  currentId: string
+  /** Ids of steps that run before this one. */
+  earlierStepIds: ReadonlySet<string>
+  allStepIds: ReadonlySet<string>
+  inLoop: boolean
+}
+
+export interface TemplateIssue {
+  start: number
+  end: number
+  /** The offending `{{...}}` text. */
+  token: string
+  line: number
+  message: string
+}
+
+const VARIABLE = /\{\{\s*([^{}]*?)\s*\}\}/g
+const UNCLOSED = /\{\{(?![^{}]*\}\})/g
+const STEP_OUTPUT = /^steps\.([^.\s]+)\.output$/
+
+function lineOf(text: string, index: number): number {
+  let line = 1
+  for (let i = 0; i < index; i++) if (text.charCodeAt(i) === 10) line++
+  return line
+}
+
+export function lintTemplate(text: string, ctx: LintContext): TemplateIssue[] {
+  const issues: TemplateIssue[] = []
+  const report = (start: number, token: string, message: string): void => {
+    issues.push({ start, end: start + token.length, token, line: lineOf(text, start), message })
+  }
+
+  for (const match of text.matchAll(VARIABLE)) {
+    const token = match[0]
+    const name = match[1] ?? ''
+    const start = match.index ?? 0
+    if (['input', 'memory', 'files', 'previous'].includes(name)) continue
+    if (name === 'iteration') {
+      if (!ctx.inLoop) report(start, token, '{{iteration}} is only set inside a loop and renders empty here.')
+      continue
+    }
+    const ref = STEP_OUTPUT.exec(name)
+    if (!ref) {
+      report(start, token, `Unknown variable ${token}.`)
+      continue
+    }
+    const id = ref[1] ?? ''
+    if (id === ctx.currentId) report(start, token, 'A step cannot read its own output.')
+    else if (!ctx.allStepIds.has(id)) report(start, token, `No step with id "${id}".`)
+    else if (!ctx.earlierStepIds.has(id)) report(start, token, `Step "${id}" runs later, so its output is not available yet.`)
+  }
+
+  for (const match of text.matchAll(UNCLOSED)) {
+    report(match.index ?? 0, '{{', 'Unclosed {{ — add the closing }}.')
+  }
+  return issues.sort((a, b) => a.start - b.start)
+}

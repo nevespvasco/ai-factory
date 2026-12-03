@@ -1,0 +1,162 @@
+import { describe, expect, it } from 'vitest'
+import type { Factory, Run, RunEvent, StepRun } from '@shared/domain'
+import { gatesFromEvents, isStaleEvent, reduceRunEvent, totalUsage, type LiveRun } from '../src/renderer/src/lib/runReducer'
+import { buildTimeline } from '../src/renderer/src/lib/timeline'
+
+const factory: Factory = {
+  id: 'f1',
+  name: 'Demo',
+  description: '',
+  context: { include: [], exclude: [], maxBytes: 60_000, includeTree: true },
+  inputHint: '',
+  steps: [
+    { id: 'plan', title: 'Plan', kind: 'plan', prompt: '', system: '', gate: 'none', remember: false, disabled: false },
+    {
+      id: 'loop',
+      title: 'Polish',
+      kind: 'loop',
+      prompt: '',
+      system: '',
+      gate: 'none',
+      remember: false,
+      disabled: false,
+      maxIterations: 2,
+      steps: [{ id: 'review', title: 'Review', kind: 'review', prompt: '', system: '', gate: 'none', remember: false, disabled: false }]
+    },
+    { id: 'docs', title: 'Docs', kind: 'document', prompt: '', system: '', gate: 'none', remember: false, disabled: false }
+  ],
+  createdAt: 0,
+  updatedAt: 0,
+  pinned: false
+}
+
+const run: Run = {
+  id: 'r1',
+  factoryId: 'f1',
+  factoryName: 'Demo',
+  input: 'task',
+  status: 'running',
+  startedAt: 1000,
+  stepRuns: [],
+  usage: { inputTokens: 0, outputTokens: 0 },
+  factory
+}
+
+const step = (patch: Partial<StepRun> & Pick<StepRun, 'path'>): StepRun => ({
+  stepId: patch.path.split('/').pop() ?? patch.path,
+  title: patch.path,
+  kind: 'plan',
+  status: 'running',
+  output: '',
+  ...patch
+})
+
+type EventBody = RunEvent extends infer E ? (E extends RunEvent ? Omit<E, 'seq' | 'ts' | 'runId'> : never) : never
+
+let seq = 0
+const event = (body: EventBody): RunEvent => ({ seq: ++seq, ts: 2000 + seq, runId: 'r1', ...body }) as RunEvent
+
+function fold(events: RunEvent[]): LiveRun | undefined {
+  return events.reduce<LiveRun | undefined>((live, e) => reduceRunEvent(live, e), undefined)
+}
+
+describe('reduceRunEvent', () => {
+  it('builds a run from started, deltas and finished events', () => {
+    const live = fold([
+      event({ type: 'run.started', run }),
+      event({ type: 'step.started', step: step({ path: 'plan' }) }),
+      event({ type: 'step.delta', path: 'plan', text: 'Hello ' }),
+      event({ type: 'step.delta', path: 'plan', text: 'world' }),
+      event({ type: 'step.finished', step: step({ path: 'plan', status: 'succeeded', output: 'Hello world' }) }),
+      event({ type: 'run.finished', status: 'succeeded', usage: { inputTokens: 10, outputTokens: 5 } })
+    ])
+    expect(live?.run.status).toBe('succeeded')
+    expect(live?.run.stepRuns).toHaveLength(1)
+    expect(live?.run.stepRuns[0]).toMatchObject({ status: 'succeeded', output: 'Hello world' })
+    expect(live?.run.usage).toEqual({ inputTokens: 10, outputTokens: 5 })
+    expect(live?.run.finishedAt).toBeDefined()
+  })
+
+  it('appends deltas to the step with the matching path only', () => {
+    const live = fold([
+      event({ type: 'run.started', run }),
+      event({ type: 'step.started', step: step({ path: 'plan' }) }),
+      event({ type: 'step.started', step: step({ path: 'loop#1/review', iteration: 1 }) }),
+      event({ type: 'step.delta', path: 'loop#1/review', text: 'x' })
+    ])
+    expect(live?.run.stepRuns.map((s) => s.output)).toEqual(['', 'x'])
+  })
+
+  it('tracks approval gates and clears them on resolution', () => {
+    const waiting = fold([
+      event({ type: 'run.started', run }),
+      event({ type: 'step.started', step: step({ path: 'plan' }) }),
+      event({ type: 'approval.requested', path: 'plan', gate: 'before', step: step({ path: 'plan' }) })
+    ])
+    expect(waiting?.run.status).toBe('awaiting-approval')
+    expect(waiting?.gates).toEqual({ plan: 'before' })
+    expect(waiting?.run.stepRuns[0]?.status).toBe('awaiting-approval')
+
+    const resumed = reduceRunEvent(waiting, event({ type: 'approval.resolved', path: 'plan', action: 'approve', edited: false }))
+    expect(resumed?.gates).toEqual({})
+    expect(resumed?.run.status).toBe('running')
+    expect(resumed?.run.stepRuns[0]?.status).toBe('running')
+  })
+
+  it('creates a placeholder for deltas that arrive before their step, and ignores events for unknown runs', () => {
+    const live = fold([event({ type: 'run.started', run }), event({ type: 'step.delta', path: 'loop#2/review', text: 'late' })])
+    expect(live?.run.stepRuns[0]).toMatchObject({ path: 'loop#2/review', iteration: 2, output: 'late' })
+    expect(reduceRunEvent(undefined, event({ type: 'step.delta', path: 'plan', text: 'x' }))).toBeUndefined()
+  })
+})
+
+describe('isStaleEvent', () => {
+  it('accepts deltas that reuse the last persisted seq but rejects replays of persisted events', () => {
+    const delta = { seq: 7, ts: 1, runId: 'r1', type: 'step.delta', path: 'plan', text: 'x' } as RunEvent
+    const started = { seq: 7, ts: 1, runId: 'r1', type: 'step.started', step: step({ path: 'plan' }) } as RunEvent
+    expect(isStaleEvent(delta, 7)).toBe(false)
+    expect(isStaleEvent({ ...delta, seq: 6 } as RunEvent, 7)).toBe(true)
+    expect(isStaleEvent(started, 7)).toBe(true)
+    expect(isStaleEvent({ ...started, seq: 8 } as RunEvent, 7)).toBe(false)
+  })
+})
+
+describe('gatesFromEvents', () => {
+  it('returns only gates that were never resolved or finished', () => {
+    const gates = gatesFromEvents([
+      event({ type: 'approval.requested', path: 'a', gate: 'before', step: step({ path: 'a' }) }),
+      event({ type: 'approval.resolved', path: 'a', action: 'approve', edited: false }),
+      event({ type: 'approval.requested', path: 'b', gate: 'after', step: step({ path: 'b' }) })
+    ])
+    expect(gates).toEqual({ b: 'after' })
+  })
+})
+
+describe('buildTimeline', () => {
+  it('shows pending placeholders and groups loop iterations', () => {
+    const live = fold([
+      event({ type: 'run.started', run }),
+      event({ type: 'step.started', step: step({ path: 'plan', status: 'succeeded' }) }),
+      event({ type: 'step.started', step: step({ path: 'loop', kind: 'loop' }) }),
+      event({ type: 'step.started', step: step({ path: 'loop#1/review', kind: 'review', iteration: 1 }) }),
+      event({ type: 'step.started', step: step({ path: 'loop#2/review', kind: 'review', iteration: 2 }) })
+    ])
+    const timeline = buildTimeline(live!.run)
+    expect(timeline.map((n) => [n.stepRun.path, n.stepRun.status])).toEqual([
+      ['plan', 'succeeded'],
+      ['loop', 'running'],
+      ['docs', 'pending']
+    ])
+    expect(timeline[1]?.iterations.map((g) => g.iteration)).toEqual([1, 2])
+  })
+})
+
+describe('totalUsage', () => {
+  it('falls back to the sum of step usage while the run is in flight', () => {
+    const live = fold([
+      event({ type: 'run.started', run }),
+      event({ type: 'step.finished', step: step({ path: 'plan', usage: { inputTokens: 4, outputTokens: 6 } }) })
+    ])
+    expect(totalUsage(live!.run)).toEqual({ inputTokens: 4, outputTokens: 6 })
+  })
+})

@@ -1,0 +1,82 @@
+import { memo, useMemo, type ReactNode } from 'react'
+import { parseMarkdown, type Block, type Inline } from '@/lib/markdown'
+import { CopyButton } from './CopyButton'
+
+function renderInlines(inlines: readonly Inline[]): ReactNode[] {
+  return inlines.map((node, i) => {
+    switch (node.type) {
+      case 'text':
+        return node.text
+      case 'code':
+        return <code key={i} className="md-inline-code">{node.text}</code>
+      case 'strong':
+        return <strong key={i}>{renderInlines(node.children)}</strong>
+      case 'em':
+        return <em key={i}>{renderInlines(node.children)}</em>
+      case 'link':
+        // Links are inert text: nothing in model output should be able to navigate the app.
+        return <span key={i} className="md-link" title={node.href}>{renderInlines(node.children)}</span>
+    }
+  })
+}
+
+function renderBlock(block: Block, key: number): ReactNode {
+  switch (block.type) {
+    case 'heading': {
+      const Tag = `h${Math.min(block.level + 1, 6)}` as 'h2' | 'h3' | 'h4' | 'h5' | 'h6'
+      return <Tag key={key} className={`md-heading md-heading--${block.level}`}>{renderInlines(block.inlines)}</Tag>
+    }
+    case 'paragraph':
+      return <p key={key} className="md-p">{renderInlines(block.inlines)}</p>
+    case 'code':
+      return (
+        <figure key={key} className="md-code">
+          <figcaption className="md-code__header">
+            <span className="md-code__file">{block.file ?? (block.lang || 'text')}</span>
+            {block.file && block.lang ? <span className="md-code__lang">{block.lang}</span> : null}
+            <span className="md-code__spacer" />
+            <CopyButton text={block.text} label="Copy code" />
+          </figcaption>
+          <pre className="md-code__pre" tabIndex={0}><code>{block.text}{block.closed ? '' : '▍'}</code></pre>
+        </figure>
+      )
+    case 'list': {
+      const Tag = block.ordered ? 'ol' : 'ul'
+      return (
+        <Tag key={key} className="md-list" start={block.ordered ? block.start : undefined}>
+          {block.items.map((item, i) => (
+            <li key={i}>
+              {renderInlines(item.inlines)}
+              {item.children.map(renderBlock)}
+            </li>
+          ))}
+        </Tag>
+      )
+    }
+    case 'quote':
+      return <blockquote key={key} className="md-quote">{block.blocks.map(renderBlock)}</blockquote>
+    case 'hr':
+      return <hr key={key} className="md-hr" />
+    case 'table':
+      return (
+        <div key={key} className="md-table-wrap">
+          <table className="md-table">
+            <thead>
+              <tr>{block.header.map((cell, i) => <th key={i}>{renderInlines(cell)}</th>)}</tr>
+            </thead>
+            <tbody>
+              {block.rows.map((row, r) => (
+                <tr key={r}>{row.map((cell, c) => <td key={c}>{renderInlines(cell)}</td>)}</tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )
+  }
+}
+
+/** Renders model output as React elements; never touches innerHTML. */
+export const Markdown = memo(function Markdown({ source }: { source: string }) {
+  const blocks = useMemo(() => parseMarkdown(source), [source])
+  return <div className="md">{blocks.map(renderBlock)}</div>
+})

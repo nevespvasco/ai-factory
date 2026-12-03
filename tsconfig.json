@@ -18,7 +18,8 @@
     "types": ["node", "vite/client"],
     "paths": {
       "@shared/*": ["./src/shared/*"],
-      "@core/*": ["./src/core/*"]
+      "@core/*": ["./src/core/*"],
+      "@/*": ["./src/renderer/src/*"]
     }
   },
   "include": ["src", "tests", "electron.vite.config.ts", "vitest.config.ts"]

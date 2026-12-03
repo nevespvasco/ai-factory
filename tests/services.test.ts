@@ -41,7 +41,7 @@ async function setup() {
   const files = new Map<string, string>()
   const host: Host = {
     dataDir,
-    cipher: { backend: 'os-keychain', encrypt: (s) => Buffer.from(`enc:${s}`), decrypt: (b) => b.toString().replace(/^enc:/, '') },
+    cipher: { backend: async () => 'os-keychain', encrypt: async (s) => Buffer.from(`enc:${s}`), decrypt: async (b) => b.toString().replace(/^enc:/, '') },
     appVersion: '0.0.0-test',
     platform: 'linux',
     chooseSavePath: async (name) => `/virtual/${name}`,

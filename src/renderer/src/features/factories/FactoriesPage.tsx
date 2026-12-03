@@ -1,0 +1,193 @@
+import { useMemo, useState } from 'react'
+import type { Factory, RunStatus } from '@shared/domain'
+import { api } from '@/api'
+import { Button, IconButton } from '@/components/Button'
+import { Badge, StatusPill } from '@/components/Badge'
+import { EmptyState, ErrorState } from '@/components/EmptyState'
+import { Icon } from '@/components/Icon'
+import { Kbd } from '@/components/Kbd'
+import { Link } from '@/components/Link'
+import { Menu } from '@/components/Menu'
+import { PageHeader } from '@/components/PageHeader'
+import { SkeletonCards } from '@/components/Skeleton'
+import { formatRelative, pluralize } from '@/lib/format'
+import { useAsync, useDocumentTitle } from '@/lib/hooks'
+import { navigate } from '@/lib/router'
+import { countLeafSteps } from '@/lib/steps'
+import { isProviderUsable, providerLabel, useCatalog } from '@/state/catalog'
+import { useRuns } from '@/state/runs'
+import { deleteFactory, duplicateFactory, exportFactory, togglePin } from './factoryActions'
+import { newFactoryMenuItems, useNewFactoryActions } from './newFactory'
+import './factories.css'
+
+interface LastRun {
+  status: RunStatus
+  startedAt: number
+}
+
+function useLastRuns(): Map<string, LastRun> {
+  const finished = useRuns((s) => s.finishedTick)
+  const started = useRuns((s) => s.startedTick)
+  const live = useRuns((s) => s.live)
+  const { data } = useAsync(() => api.runs.list({ limit: 200 }), [finished, started])
+  return useMemo(() => {
+    const byFactory = new Map<string, LastRun>()
+    const consider = (factoryId: string, run: LastRun): void => {
+      const current = byFactory.get(factoryId)
+      if (!current || run.startedAt > current.startedAt) byFactory.set(factoryId, run)
+    }
+    for (const summary of data ?? []) consider(summary.factoryId, { status: summary.status, startedAt: summary.startedAt })
+    for (const { run } of Object.values(live)) consider(run.factoryId, { status: run.status, startedAt: run.startedAt })
+    return byFactory
+  }, [data, live])
+}
+
+function OnboardingCard() {
+  return (
+    <section className="onboarding" aria-labelledby="onboarding-title">
+      <span className="onboarding__icon"><Icon name="key" size={20} /></span>
+      <div className="onboarding__text">
+        <h2 id="onboarding-title">Connect an AI backend</h2>
+        <p>
+          Factories need a model to run. Add an API key for Claude or an OpenAI-compatible service, or point AI Factory at a
+          CLI tool such as <code>claude</code>. Keys are stored in your OS keychain, never in the app files.
+        </p>
+      </div>
+      <Button variant="primary" icon="sliders" onClick={() => navigate({ page: 'settings' })}>Open settings</Button>
+    </section>
+  )
+}
+
+function FactoryCard({ factory, lastRun }: { factory: Factory; lastRun: LastRun | undefined }) {
+  const providers = useCatalog((s) => s.providers.data)
+  const stepCount = countLeafSteps(factory.steps)
+  return (
+    <li className="card factory-card">
+      <div className="factory-card__head">
+        <h3 className="factory-card__title">
+          <Link
+            to={{ page: 'factory', id: factory.id, tab: 'run' }}
+            className="factory-card__link"
+            data-nav-item
+          >
+            {factory.pinned ? <Icon name="pin" size={13} aria-label="Pinned" /> : null}
+            <span className="truncate">{factory.name}</span>
+          </Link>
+        </h3>
+        <div className="factory-card__actions">
+          <IconButton
+            icon="pin"
+            size="sm"
+            label={factory.pinned ? 'Unpin' : 'Pin to top'}
+            active={factory.pinned}
+            onClick={() => void togglePin(factory)}
+          />
+          <Menu
+            iconOnly
+            size="sm"
+            align="end"
+            label={`Actions for ${factory.name}`}
+            items={[
+              { id: 'design', label: 'Edit steps', icon: 'edit', onSelect: () => navigate({ page: 'factory', id: factory.id, tab: 'design' }) },
+              { id: 'duplicate', label: 'Duplicate', icon: 'copy', onSelect: () => void duplicateFactory(factory.id) },
+              { id: 'export', label: 'Export to file…', icon: 'download', onSelect: () => void exportFactory(factory.id) },
+              { id: 'delete', label: 'Delete…', icon: 'trash', danger: true, separated: true, onSelect: () => void deleteFactory(factory) }
+            ]}
+          />
+        </div>
+      </div>
+      <p className="factory-card__description">{factory.description || 'No description'}</p>
+      <div className="factory-card__meta">
+        <Badge icon="sparkles" tone="accent">{providerLabel(providers, factory.providerId)}</Badge>
+        <Badge icon="list">{pluralize(stepCount, 'step')}</Badge>
+        <span className="spacer" />
+        {lastRun ? (
+          <>
+            <StatusPill status={lastRun.status} />
+            <span className="faint">{formatRelative(lastRun.startedAt)}</span>
+          </>
+        ) : (
+          <span className="faint">Never run</span>
+        )}
+      </div>
+    </li>
+  )
+}
+
+export function FactoriesPage() {
+  useDocumentTitle('Factories · AI Factory')
+  const { data: factories, state, error } = useCatalog((s) => s.factories)
+  const providers = useCatalog((s) => s.providers)
+  const loadFactories = useCatalog((s) => s.loadFactories)
+  const actions = useNewFactoryActions()
+  const lastRuns = useLastRuns()
+  const [query, setQuery] = useState('')
+
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    if (!needle) return factories
+    return factories.filter((f) => `${f.name} ${f.description}`.toLowerCase().includes(needle))
+  }, [factories, query])
+
+  const needsProvider = providers.state === 'ready' && !providers.data.some(isProviderUsable)
+
+  return (
+    <div className="page">
+      <PageHeader
+        title="Factories"
+        subtitle="Multi-step AI workflows you run against a project folder."
+        actions={<Menu label="New factory" icon="plus" variant="primary" align="end" items={newFactoryMenuItems(actions)} />}
+      />
+      <div className="page__inner">
+        {needsProvider ? <OnboardingCard /> : null}
+
+        {state === 'error' && factories.length === 0 ? (
+          <ErrorState title="Could not load factories" message={error ?? 'Unknown error'} onRetry={() => void loadFactories()} />
+        ) : state !== 'ready' && factories.length === 0 ? (
+          <SkeletonCards label="Loading factories" />
+        ) : factories.length === 0 ? (
+          <EmptyState icon="layers" title="No factories yet" description="Start from a template, or build your own from scratch.">
+            <Button variant="primary" icon="grid" onClick={actions.fromTemplate}>Browse templates</Button>
+            <Button icon="plus" onClick={() => void actions.blank()}>Blank factory</Button>
+          </EmptyState>
+        ) : (
+          <>
+            <div className="toolbar">
+              <div className="search">
+                <Icon name="search" />
+                <input
+                  className="input"
+                  type="search"
+                  data-search-input
+                  aria-label="Search factories"
+                  placeholder="Search factories"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape' && query) {
+                      e.stopPropagation()
+                      setQuery('')
+                    }
+                  }}
+                />
+                {query ? null : <span className="search__hint"><Kbd shortcut="/" /></span>}
+              </div>
+              <span className="muted" aria-live="polite">{pluralize(filtered.length, 'factory', 'factories')}</span>
+            </div>
+            {filtered.length === 0 ? (
+              <EmptyState compact icon="search" title="No matching factories" description={`Nothing matches “${query}”.`}>
+                <Button onClick={() => setQuery('')}>Clear search</Button>
+              </EmptyState>
+            ) : (
+              <ul className="card-grid factory-grid" aria-label="Factories">
+                {filtered.map((factory) => (
+                  <FactoryCard key={factory.id} factory={factory} lastRun={lastRuns.get(factory.id)} />
+                ))}
+              </ul>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  )
+}

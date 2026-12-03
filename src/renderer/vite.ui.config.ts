@@ -1,0 +1,18 @@
+import { resolve } from 'node:path'
+import { defineConfig } from 'vite'
+import react from '@vitejs/plugin-react'
+import { relaxDevCsp } from './vite.dev-csp'
+
+/** Runs the renderer in a normal browser against the in-memory mock API (`npm run dev:ui`). */
+export default defineConfig({
+  root: resolve(import.meta.dirname),
+  plugins: [react(), relaxDevCsp()],
+  resolve: {
+    alias: {
+      '@shared': resolve(import.meta.dirname, '../shared'),
+      '@': resolve(import.meta.dirname, 'src')
+    }
+  },
+  server: { host: '127.0.0.1', port: 5173, strictPort: false },
+  build: { outDir: resolve(import.meta.dirname, '../../out/renderer-ui'), emptyOutDir: true, target: 'esnext' }
+})

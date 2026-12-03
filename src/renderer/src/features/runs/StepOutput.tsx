@@ -1,0 +1,98 @@
+import { useDeferredValue, useEffect, useRef, useState } from 'react'
+import type { StepRun } from '@shared/domain'
+import { Button } from '@/components/Button'
+import { CopyButton } from '@/components/CopyButton'
+import { Markdown } from '@/components/Markdown'
+import { Segmented } from '@/components/Fields'
+import { Icon } from '@/components/Icon'
+
+type View = 'rendered' | 'raw'
+type Section = 'output' | 'prompt'
+
+interface Props {
+  step: StepRun
+  onSaveToMemory(step: StepRun): void
+}
+
+/** Output / prompt viewer for one step. Streams live while the step runs. */
+export function StepOutput({ step, onSaveToMemory }: Props) {
+  const [section, setSection] = useState<Section>('output')
+  const [view, setView] = useState<View>('rendered')
+  const output = useDeferredValue(step.output)
+  const live = step.status === 'running'
+  const scroller = useRef<HTMLDivElement>(null)
+  const pinned = useRef(true)
+
+  // Follow the stream unless the user scrolled up to read.
+  useEffect(() => {
+    const el = scroller.current
+    if (live && el && pinned.current) el.scrollTop = el.scrollHeight
+  }, [output, live])
+
+  return (
+    <div className="step-output">
+      <div className="step-output__bar">
+        <Segmented<Section>
+          size="sm"
+          label="Show"
+          value={section}
+          options={[
+            { value: 'output', label: 'Output' },
+            { value: 'prompt', label: 'Prompt sent' }
+          ]}
+          onChange={setSection}
+        />
+        {section === 'output' ? (
+          <Segmented<View>
+            size="sm"
+            label="Output format"
+            value={view}
+            options={[
+              { value: 'rendered', label: 'Markdown' },
+              { value: 'raw', label: 'Raw' }
+            ]}
+            onChange={setView}
+          />
+        ) : null}
+        <span className="spacer" />
+        <CopyButton text={() => (section === 'output' ? step.output : (step.prompt ?? ''))} label={section === 'output' ? 'Copy output' : 'Copy prompt'} />
+        {section === 'output' ? (
+          <Button size="sm" variant="ghost" icon="bookmark" disabled={step.output.trim() === ''} onClick={() => onSaveToMemory(step)}>
+            Save to memory
+          </Button>
+        ) : null}
+      </div>
+
+      {section === 'prompt' ? (
+        step.prompt ? (
+          <pre className="step-output__raw" tabIndex={0} aria-label="Rendered prompt">{step.prompt}</pre>
+        ) : (
+          <p className="faint step-output__empty">The prompt is recorded when the step starts.</p>
+        )
+      ) : (
+        <div
+          ref={scroller}
+          className="step-output__scroll"
+          tabIndex={0}
+          aria-label="Step output"
+          aria-live={live ? 'off' : undefined}
+          onScroll={(e) => {
+            const el = e.currentTarget
+            pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
+          }}
+        >
+          {output === '' ? (
+            <p className="faint step-output__empty">
+              {live ? <><Icon name="clock" size={13} /> Waiting for the first tokens…</> : 'No output.'}
+            </p>
+          ) : view === 'rendered' ? (
+            <Markdown source={output} />
+          ) : (
+            <pre className="step-output__raw">{output}</pre>
+          )}
+          {live && output !== '' ? <span className="step-output__cursor" aria-hidden="true" /> : null}
+        </div>
+      )}
+    </div>
+  )
+}

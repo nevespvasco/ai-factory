@@ -1,0 +1,82 @@
+:root {
+  --font-sans: ui-sans-serif, Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  --font-mono: ui-monospace, 'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace;
+
+  --radius-sm: 0.25rem;
+  --radius: 0.375rem;
+  --radius-lg: 0.625rem;
+
+  --sidebar-width: 15rem;
+  --sidebar-width-collapsed: 3.5rem;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --dur: 120ms;
+  --ui-scale: 1;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #0d0f12;
+  --bg-elevated: #14171b;
+  --bg-raised: #1a1e23;
+  --bg-sunken: #090b0d;
+  --bg-hover: rgb(255 255 255 / 0.05);
+  --bg-active: rgb(255 255 255 / 0.09);
+  --border: #23282f;
+  --border-strong: #333a44;
+  --text: #e7eaee;
+  --text-muted: #a0a8b3;
+  --text-faint: #7f8894;
+
+  --accent: #8b97ff;
+  --accent-strong: #6f7dfa;
+  --accent-contrast: #0b0d18;
+  --accent-soft: rgb(139 151 255 / 0.14);
+
+  --success: #52c896;
+  --success-soft: rgb(82 200 150 / 0.14);
+  --warning: #e8b04a;
+  --warning-soft: rgb(232 176 74 / 0.14);
+  --error: #f47f7d;
+  --error-soft: rgb(244 127 125 / 0.14);
+  --info: #62b0f5;
+  --info-soft: rgb(98 176 245 / 0.14);
+
+  --code-bg: #0a0c0f;
+  --diff-add: rgb(82 200 150 / 0.12);
+  --shadow: 0 12px 40px rgb(0 0 0 / 0.5), 0 2px 8px rgb(0 0 0 / 0.4);
+  --scrim: rgb(4 5 7 / 0.62);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #f6f7f9;
+  --bg-elevated: #ffffff;
+  --bg-raised: #ffffff;
+  --bg-sunken: #eceef2;
+  --bg-hover: rgb(15 20 30 / 0.05);
+  --bg-active: rgb(15 20 30 / 0.09);
+  --border: #dfe3e9;
+  --border-strong: #c6ccd5;
+  --text: #15181d;
+  --text-muted: #4f5967;
+  --text-faint: #697382;
+
+  --accent: #4858e0;
+  --accent-strong: #3a49cc;
+  --accent-contrast: #ffffff;
+  --accent-soft: rgb(72 88 224 / 0.1);
+
+  --success: #12794f;
+  --success-soft: rgb(18 121 79 / 0.1);
+  --warning: #96610b;
+  --warning-soft: rgb(150 97 11 / 0.12);
+  --error: #c32f2f;
+  --error-soft: rgb(195 47 47 / 0.09);
+  --info: #0b66c3;
+  --info-soft: rgb(11 102 195 / 0.1);
+
+  --code-bg: #f1f3f6;
+  --diff-add: rgb(18 121 79 / 0.1);
+  --shadow: 0 12px 36px rgb(20 28 44 / 0.18), 0 2px 6px rgb(20 28 44 / 0.1);
+  --scrim: rgb(20 24 32 / 0.4);
+}

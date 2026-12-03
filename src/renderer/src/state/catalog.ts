@@ -1,0 +1,94 @@
+import { create } from 'zustand'
+import type { AppInfo, Factory, ProviderView, Settings } from '@shared/domain'
+import { api } from '@/api'
+import { errorMessage } from '@/lib/errors'
+
+export type LoadState = 'idle' | 'loading' | 'ready' | 'error'
+
+interface Slice<T> {
+  data: T
+  state: LoadState
+  error?: string
+}
+
+interface CatalogState {
+  factories: Slice<Factory[]>
+  providers: Slice<ProviderView[]>
+  settings: Slice<Settings | null>
+  appInfo: AppInfo | null
+  loadFactories(): Promise<void>
+  loadProviders(): Promise<void>
+  loadSettings(): Promise<void>
+  loadAppInfo(): Promise<void>
+  upsertFactory(factory: Factory): void
+  removeFactory(id: string): void
+  upsertProvider(provider: ProviderView): void
+  removeProvider(id: string): void
+  setSettings(settings: Settings): void
+}
+
+export function sortFactories(factories: readonly Factory[]): Factory[] {
+  return [...factories].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt)
+}
+
+export const useCatalog = create<CatalogState>((set, get) => {
+  async function load<K extends 'factories' | 'providers' | 'settings'>(
+    key: K,
+    fetcher: () => Promise<CatalogState[K]['data']>
+  ): Promise<void> {
+    const current = get()[key]
+    set({ [key]: { ...current, state: current.state === 'ready' ? 'ready' : 'loading', error: undefined } } as Partial<CatalogState>)
+    try {
+      const data = await fetcher()
+      set({ [key]: { data, state: 'ready' } } as Partial<CatalogState>)
+    } catch (error) {
+      set({ [key]: { ...get()[key], state: 'error', error: errorMessage(error) } } as Partial<CatalogState>)
+    }
+  }
+
+  return {
+    factories: { data: [], state: 'idle' },
+    providers: { data: [], state: 'idle' },
+    settings: { data: null, state: 'idle' },
+    appInfo: null,
+    loadFactories: () => load('factories', async () => sortFactories(await api.factories.list())),
+    loadProviders: () => load('providers', () => api.providers.list()),
+    loadSettings: () => load('settings', () => api.settings.get()),
+    loadAppInfo: async () => {
+      try {
+        set({ appInfo: await api.app.info() })
+      } catch {
+        set({ appInfo: null })
+      }
+    },
+    upsertFactory: (factory) =>
+      set((s) => {
+        const others = s.factories.data.filter((f) => f.id !== factory.id)
+        return { factories: { ...s.factories, data: sortFactories([...others, factory]) } }
+      }),
+    removeFactory: (id) =>
+      set((s) => ({ factories: { ...s.factories, data: s.factories.data.filter((f) => f.id !== id) } })),
+    upsertProvider: (provider) =>
+      set((s) => {
+        const exists = s.providers.data.some((p) => p.id === provider.id)
+        const data = exists
+          ? s.providers.data.map((p) => (p.id === provider.id ? provider : p))
+          : [...s.providers.data, provider]
+        return { providers: { ...s.providers, data } }
+      }),
+    removeProvider: (id) =>
+      set((s) => ({ providers: { ...s.providers, data: s.providers.data.filter((p) => p.id !== id) } })),
+    setSettings: (settings) => set((s) => ({ settings: { ...s.settings, data: settings, state: 'ready' } }))
+  }
+})
+
+/** A provider can run work when it is enabled and has what it needs (a key, or a command). */
+export function isProviderUsable(provider: ProviderView): boolean {
+  if (!provider.enabled) return false
+  if (provider.kind === 'cli') return !!provider.command?.trim()
+  return !provider.requiresKey || provider.hasSecret
+}
+
+export function providerLabel(providers: readonly ProviderView[], id: string | undefined): string {
+  return providers.find((p) => p.id === id)?.name ?? id ?? 'Default'
+}

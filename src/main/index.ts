@@ -22,14 +22,16 @@ let mainWindow: BrowserWindow | null = null
 let services: AppServices | null = null
 
 const cipher: Cipher = {
-  get backend() {
-    if (!safeStorage.isEncryptionAvailable()) return 'unavailable'
+  async backend() {
+    if (!(await safeStorage.isAsyncEncryptionAvailable())) return 'unavailable'
     // On Linux without a keyring (no libsecret/kwallet) Electron silently falls back to a fixed key.
-    const selected = process.platform === 'linux' ? safeStorage.getSelectedStorageBackend?.() : undefined
+    const selected = process.platform === 'linux' ? safeStorage.getSelectedStorageBackend() : undefined
     return selected === 'basic_text' || selected === 'unknown' ? 'basic-text' : 'os-keychain'
   },
-  encrypt: (plain) => safeStorage.encryptString(plain),
-  decrypt: (data) => safeStorage.decryptString(data)
+  encrypt: (plain) => safeStorage.encryptStringAsync(plain),
+  async decrypt(data) {
+    return (await safeStorage.decryptStringAsync(data)).result
+  }
 }
 
 function focusedWindow(): BrowserWindow | undefined {

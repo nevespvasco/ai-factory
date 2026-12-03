@@ -1,0 +1,120 @@
+import { useEffect } from 'react'
+import { Button, IconButton } from '@/components/Button'
+import { EmptyState, ErrorState } from '@/components/EmptyState'
+import { Icon } from '@/components/Icon'
+import { Link } from '@/components/Link'
+import { Menu } from '@/components/Menu'
+import { Spinner } from '@/components/Spinner'
+import { SkeletonBlock } from '@/components/Skeleton'
+import { Tabs, tabPanelProps, type TabItem } from '@/components/Tabs'
+import { RunTab } from '@/features/runs/RunTab'
+import { useDocumentTitle } from '@/lib/hooks'
+import { navigate, type FactoryTab } from '@/lib/router'
+import { useUi } from '@/state/ui'
+import { ContextTab } from './ContextTab'
+import { DesignTab } from './DesignTab'
+import { deleteFactory, duplicateFactory, exportFactory } from './factoryActions'
+import { useFactoryDraft, type FactoryDraft } from './useFactoryDraft'
+import './factories.css'
+
+const TABS: readonly TabItem<FactoryTab>[] = [
+  { id: 'run', label: 'Run', icon: 'play' },
+  { id: 'design', label: 'Design', icon: 'edit' },
+  { id: 'context', label: 'Context', icon: 'folder' }
+]
+
+function SaveIndicator({ draft }: { draft: FactoryDraft }) {
+  const { saveState, saveError, saveNow } = draft
+  return (
+    <span className={`save-indicator save-indicator--${saveState}`} role="status" aria-live="polite">
+      {saveState === 'saving' ? <><Spinner size={12} /> Saving…</> : null}
+      {saveState === 'saved' ? <><Icon name="check" size={12} /> Saved</> : null}
+      {saveState === 'dirty' ? <>Unsaved changes</> : null}
+      {saveState === 'error' ? (
+        <>
+          <Icon name="alert" size={12} /> Save failed
+          <button type="button" className="link-button" onClick={() => void saveNow()} title={saveError}>Retry</button>
+        </>
+      ) : null}
+    </span>
+  )
+}
+
+interface Props {
+  id: string
+  tab: FactoryTab
+  runId?: string
+}
+
+export function FactoryWorkspace({ id, tab, runId }: Props) {
+  const draft = useFactoryDraft(id)
+  const { factory, load } = draft
+  const runRequest = useUi((s) => s.runRequest)
+  useDocumentTitle(factory ? `${factory.name} · AI Factory` : 'Factory · AI Factory')
+
+  // Ctrl/Cmd+Enter from another tab jumps to Run; the Run tab then consumes the request.
+  useEffect(() => {
+    if (runRequest?.factoryId === id && tab !== 'run') navigate({ page: 'factory', id, tab: 'run' })
+  }, [runRequest, id, tab])
+
+  if (load === 'loading') {
+    return (
+      <div className="page"><div className="page__inner"><SkeletonBlock rows={6} label="Loading factory" /></div></div>
+    )
+  }
+  if (load === 'error') {
+    return <div className="page"><ErrorState title="Could not load factory" message={draft.loadError ?? 'Unknown error'} onRetry={draft.reload} /></div>
+  }
+  if (load === 'missing' || !factory) {
+    return (
+      <div className="page">
+        <EmptyState icon="layers" title="Factory not found" description="It may have been deleted or imported on another machine.">
+          <Button variant="primary" onClick={() => navigate({ page: 'factories' })}>Back to factories</Button>
+        </EmptyState>
+      </div>
+    )
+  }
+
+  return (
+    <div className="page page--fill workspace">
+      <header className="workspace__header">
+        <Link to={{ page: 'factories' }} className="workspace__back" aria-label="Back to factories">
+          <Icon name="chevronLeft" size={16} /> Factories
+        </Link>
+        <div className="workspace__title-row">
+          <h1 className="workspace__title truncate">{factory.name}</h1>
+          <SaveIndicator draft={draft} />
+          <span className="spacer" />
+          <IconButton
+            icon="pin"
+            label={factory.pinned ? 'Unpin factory' : 'Pin factory'}
+            active={factory.pinned}
+            onClick={() => draft.update((f) => ({ ...f, pinned: !f.pinned }))}
+          />
+          <Menu
+            iconOnly
+            align="end"
+            label="Factory actions"
+            items={[
+              { id: 'duplicate', label: 'Duplicate', icon: 'copy', onSelect: () => void duplicateFactory(factory.id).then((copy) => copy && navigate({ page: 'factory', id: copy.id, tab: 'design' })) },
+              { id: 'export', label: 'Export to file…', icon: 'download', onSelect: () => void exportFactory(factory.id) },
+              { id: 'delete', label: 'Delete…', icon: 'trash', danger: true, separated: true, onSelect: () => void deleteFactory(factory).then((gone) => gone && navigate({ page: 'factories' })) }
+            ]}
+          />
+        </div>
+        <Tabs
+          label="Factory sections"
+          idPrefix="workspace"
+          tabs={TABS}
+          value={tab}
+          onChange={(next) => navigate({ page: 'factory', id, tab: next })}
+        />
+      </header>
+      <div className="workspace__panel" {...tabPanelProps('workspace', tab)}>
+        {tab === 'run' ? <RunTab factory={factory} runId={runId} /> : null}
+        {tab === 'design' ? <DesignTab draft={draft} /> : null}
+        {tab === 'context' ? <ContextTab draft={draft} /> : null}
+      </div>
+    </div>
+  )
+}

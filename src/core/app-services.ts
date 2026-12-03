@@ -122,7 +122,7 @@ export function createAppServices(host: Host): AppServices {
 
     app: {
       async info(): Promise<AppInfo> {
-        return { version: host.appVersion, platform: host.platform, secretBackend: secrets.backend, dataDir: host.dataDir }
+        return { version: host.appVersion, platform: host.platform, secretBackend: await secrets.backend(), dataDir: host.dataDir }
       }
     },
 

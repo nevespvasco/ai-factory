@@ -87,11 +87,13 @@ export async function executeRun(options: ExecuteOptions): Promise<Run> {
 
   const gate = async (step: StepRun, which: 'before' | 'after'): Promise<ApprovalDecision> => {
     step.status = 'awaiting-approval'
+    step.gate = which
     run.status = 'awaiting-approval'
     await emit({ type: 'approval.requested', path: step.path, gate: which, step: { ...step } })
     const decision = await host.requestApproval(step.path, which)
     run.status = 'running'
     step.status = 'running'
+    step.gate = undefined
     await emit({
       type: 'approval.resolved',
       path: step.path,

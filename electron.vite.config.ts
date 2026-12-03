@@ -1,6 +1,7 @@
 import { resolve } from 'node:path'
 import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
+import { relaxDevCsp } from './src/renderer/vite.dev-csp'
 
 const alias = {
   '@shared': resolve('src/shared'),
@@ -29,7 +30,7 @@ export default defineConfig({
   renderer: {
     root: resolve('src/renderer'),
     resolve: { alias: { ...alias, '@': resolve('src/renderer/src') } },
-    plugins: [react()],
+    plugins: [react(), relaxDevCsp()],
     build: {
       outDir: resolve('out/renderer'),
       rollupOptions: { input: { index: resolve('src/renderer/index.html') } }

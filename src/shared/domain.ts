@@ -7,6 +7,9 @@
  */
 import { z } from 'zod'
 
+// Schemas are tiny and the renderer's strict CSP forbids eval, which Zod's JIT probes for.
+z.config({ jitless: true })
+
 export const SCHEMA_VERSION = 1
 
 /* -------------------------------------------------------------------------- */
@@ -210,6 +213,8 @@ export interface StepRun {
   kind: StepKind
   iteration?: number
   status: StepRunStatus
+  /** Set while `status` is `awaiting-approval`. */
+  gate?: 'before' | 'after'
   providerId?: string
   providerName?: string
   model?: string

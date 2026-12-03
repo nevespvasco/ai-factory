@@ -1,0 +1,64 @@
+import { useId } from 'react'
+import type { ProviderView } from '@shared/domain'
+import { useCatalog } from '@/state/catalog'
+import { Combobox } from './Combobox'
+import { Select } from './Fields'
+
+export interface ProviderChoice {
+  providerId?: string
+  model?: string
+}
+
+interface Props {
+  value: ProviderChoice
+  onChange(next: ProviderChoice): void
+  /** Label for the "no explicit provider" option, e.g. "Factory default". */
+  inheritLabel: string
+  /** Provider whose models are suggested while no provider is chosen. */
+  fallbackProviderId?: string
+  compact?: boolean
+}
+
+/** Provider dropdown plus a model combobox seeded with the provider's suggested models. */
+export function ProviderModelPicker({ value, onChange, inheritLabel, fallbackProviderId, compact }: Props) {
+  const providers = useCatalog((s) => s.providers.data)
+  const settings = useCatalog((s) => s.settings.data)
+  const providerId = useId()
+  const modelId = useId()
+
+  const effective: ProviderView | undefined = providers.find(
+    (p) => p.id === (value.providerId ?? fallbackProviderId ?? settings?.defaultProviderId)
+  )
+  const selectable = providers.filter((p) => p.enabled || p.id === value.providerId)
+
+  return (
+    <div className={`provider-picker${compact ? ' provider-picker--compact' : ''}`}>
+      <div className="field">
+        <label className="field__label" htmlFor={providerId}>Provider</label>
+        <Select
+          id={providerId}
+          value={value.providerId ?? ''}
+          onChange={(e) => onChange({ providerId: e.target.value || undefined, model: undefined })}
+        >
+          <option value="">{inheritLabel}</option>
+          {selectable.map((p) => (
+            <option key={p.id} value={p.id}>{p.name}{p.enabled ? '' : ' (disabled)'}</option>
+          ))}
+          {value.providerId && !providers.some((p) => p.id === value.providerId) ? (
+            <option value={value.providerId}>{value.providerId} (missing)</option>
+          ) : null}
+        </Select>
+      </div>
+      <div className="field">
+        <label className="field__label" htmlFor={modelId}>Model</label>
+        <Combobox
+          id={modelId}
+          value={value.model ?? ''}
+          options={effective?.models ?? []}
+          placeholder={effective?.defaultModel ? `Default: ${effective.defaultModel}` : 'Provider default'}
+          onChange={(model) => onChange({ ...value, model: model || undefined })}
+        />
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,141 @@
+import type { Run, RunEvent, RunStatus, StepRun, Usage } from '@shared/domain'
+
+export type ApprovalGate = 'before' | 'after'
+
+/** A run plus UI-only state that the domain model does not carry. */
+export interface LiveRun {
+  run: Run
+  /** Open approval gates, keyed by `StepRun.path`. */
+  gates: Record<string, ApprovalGate>
+}
+
+function placeholderStep(path: string): StepRun {
+  const stepId = path.slice(path.lastIndexOf('/') + 1)
+  const iteration = /#(\d+)\//.exec(path)?.[1]
+  return {
+    path,
+    stepId,
+    title: stepId,
+    kind: 'custom',
+    status: 'running',
+    output: '',
+    ...(iteration ? { iteration: Number(iteration) } : {})
+  }
+}
+
+function upsertStep(steps: readonly StepRun[], step: StepRun): StepRun[] {
+  const index = steps.findIndex((s) => s.path === step.path)
+  if (index === -1) return [...steps, step]
+  const next = [...steps]
+  next[index] = step
+  return next
+}
+
+function withoutGate(gates: Record<string, ApprovalGate>, path: string): Record<string, ApprovalGate> {
+  const { [path]: _removed, ...rest } = gates
+  return rest
+}
+
+/**
+ * Folds one event into a run. Pure: returns the same object when the event changes nothing.
+ * `run.started` may be applied with `live === undefined`; any other event for an unknown run is ignored.
+ */
+export function reduceRunEvent(live: LiveRun | undefined, event: RunEvent): LiveRun | undefined {
+  if (event.type === 'run.started') return { run: event.run, gates: {} }
+  if (!live) return live
+  const { run, gates } = live
+
+  switch (event.type) {
+    case 'step.started':
+      return { run: { ...run, stepRuns: upsertStep(run.stepRuns, event.step) }, gates }
+
+    case 'step.delta': {
+      const existing = run.stepRuns.find((s) => s.path === event.path) ?? placeholderStep(event.path)
+      const step: StepRun = { ...existing, output: existing.output + event.text }
+      return { run: { ...run, stepRuns: upsertStep(run.stepRuns, step) }, gates }
+    }
+
+    case 'step.finished':
+      return {
+        run: { ...run, stepRuns: upsertStep(run.stepRuns, event.step) },
+        gates: withoutGate(gates, event.step.path)
+      }
+
+    case 'approval.requested': {
+      const step: StepRun = { ...event.step, status: 'awaiting-approval' }
+      return {
+        run: { ...run, status: 'awaiting-approval', stepRuns: upsertStep(run.stepRuns, step) },
+        gates: { ...gates, [event.path]: event.gate }
+      }
+    }
+
+    case 'approval.resolved': {
+      const nextGates = withoutGate(gates, event.path)
+      const stepRuns = run.stepRuns.map((s) =>
+        s.path === event.path && s.status === 'awaiting-approval'
+          ? { ...s, status: 'running' as const }
+          : s
+      )
+      const status: RunStatus = Object.keys(nextGates).length === 0 ? 'running' : 'awaiting-approval'
+      return { run: { ...run, status, stepRuns }, gates: nextGates }
+    }
+
+    case 'run.finished':
+      return {
+        run: {
+          ...run,
+          status: event.status,
+          usage: event.usage,
+          finishedAt: event.ts,
+          ...(event.error ? { error: event.error } : {})
+        },
+        gates: {}
+      }
+
+    case 'memory.saved':
+    case 'artifact.applied':
+      return live
+  }
+}
+
+/**
+ * True when an event was already applied. Persisted events carry a strictly increasing `seq`; streaming
+ * deltas are ephemeral and share the `seq` of the last persisted event, so they may equal it.
+ */
+export function isStaleEvent(event: RunEvent, lastSeq: number): boolean {
+  if (event.type === 'run.started') return false
+  return event.type === 'step.delta' ? event.seq < lastSeq : event.seq <= lastSeq
+}
+
+/** Open gates implied by an audit trail (used when hydrating a run that is already waiting). */
+export function gatesFromEvents(events: readonly RunEvent[]): Record<string, ApprovalGate> {
+  const gates: Record<string, ApprovalGate> = {}
+  for (const event of events) {
+    if (event.type === 'approval.requested') gates[event.path] = event.gate
+    else if (event.type === 'approval.resolved' || event.type === 'step.finished') {
+      delete gates[event.type === 'step.finished' ? event.step.path : event.path]
+    }
+  }
+  return gates
+}
+
+/** Fallback when the audit trail is unavailable: a step with no output yet is waiting before it runs. */
+export function inferGate(step: StepRun): ApprovalGate {
+  return step.output.trim() === '' ? 'before' : 'after'
+}
+
+export function isActiveStatus(status: RunStatus): boolean {
+  return status === 'running' || status === 'awaiting-approval'
+}
+
+/** Prefers the engine's total, falling back to the sum of finished steps while a run is in flight. */
+export function totalUsage(run: Run): Usage {
+  if (run.usage.inputTokens + run.usage.outputTokens > 0) return run.usage
+  return run.stepRuns.reduce<Usage>(
+    (sum, s) => ({
+      inputTokens: sum.inputTokens + (s.usage?.inputTokens ?? 0),
+      outputTokens: sum.outputTokens + (s.usage?.outputTokens ?? 0)
+    }),
+    { inputTokens: 0, outputTokens: 0 }
+  )
+}
