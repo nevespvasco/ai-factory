@@ -5,6 +5,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Command steps can run against a browser (early).** A command step may name a `target`: Chromium, Firefox or WebKit,
+  headless or headed. Forgeloop prepares it only after you approve the step and tells the command which browser it asked
+  for (`FORGELOOP_BROWSER`, `FORGELOOP_HEADLESS`). A headed browser opens on your screen, or on a virtual display with
+  `xvfb-run` when there is none. One emulator or simulator is used by one step at a time, a loop reuses its device, and
+  Forgeloop shuts down only what it started. Android emulator and iOS simulator targets have their settings but no driver
+  yet, and there is no editor for targets yet: set one in a workflow file
+  ([ADR-0035](docs/adr/0035-device-targets-for-command-steps.md)).
+
 ## [0.6.0] - 2026-12-03
 
 ### Added
