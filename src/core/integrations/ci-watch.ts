@@ -62,6 +62,7 @@ interface PollState {
 
 export class CiWatcher {
   private readonly states = new Map<string, PollState>()
+  private readonly polls = new Map<string, Promise<void>>()
   private timer: TimerHandle | undefined
   private started = false
   private ticking: Promise<void> | undefined
@@ -177,7 +178,22 @@ export class CiWatcher {
     return Math.min(POLL_MAX_BACKOFF_MS, (this.deps.activeMs ?? POLL_ACTIVE_MS) * 2 ** failures)
   }
 
-  private async pollOne(watch: CiWatch): Promise<void> {
+  /** Polls of one pull request never overlap (a timer tick and a manual refresh can coincide), and each starts from the stored watch. */
+  private pollOne(seed: CiWatch): Promise<void> {
+    const key = prKey(seed.ref)
+    const run = (this.polls.get(key) ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(async () => {
+        const current = (await this.deps.list()).find((w) => prKey(w.ref) === key)
+        if (current) await this.pollNow(current)
+      })
+    this.polls.set(key, run)
+    return run.finally(() => {
+      if (this.polls.get(key) === run) this.polls.delete(key)
+    })
+  }
+
+  private async pollNow(watch: CiWatch): Promise<void> {
     const key = prKey(watch.ref)
     const state: PollState = this.states.get(key) ?? { failures: 0, nextAt: 0 }
     this.states.set(key, state)

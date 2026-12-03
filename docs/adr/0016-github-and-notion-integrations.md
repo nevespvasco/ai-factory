@@ -1,6 +1,6 @@
 # ADR-0016: GitHub and Notion integrations are opt-in, pinned to the configured host, and write only after confirmation
 
-* Status: Accepted
+* Status: Accepted. Amended by [ADR-0021](0021-following-pull-request-checks-and-proposing-fixes.md): opt-in polling of pull requests the user follows
 * Date: 2026-12-03
 
 ## Context

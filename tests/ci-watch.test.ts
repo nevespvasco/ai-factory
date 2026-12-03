@@ -221,6 +221,29 @@ describe('CiWatcher red builds', () => {
     expect(t.reds).toHaveLength(1)
   })
 
+  it('never polls the same pull request twice at once, and handles a red commit once', async () => {
+    const t = setup({ watches: [setup().watch()] })
+    let inFlight = 0
+    let peak = 0
+    t.script.next.push(
+      async () => {
+        peak = Math.max(peak, ++inFlight)
+        await new Promise((r) => setTimeout(r, 10))
+        inFlight--
+        return t.reply(statusOf(RED))
+      },
+      async () => {
+        peak = Math.max(peak, ++inFlight)
+        inFlight--
+        return t.reply(statusOf(RED))
+      }
+    )
+    await Promise.all([t.watcher.refresh(REF), t.watcher.refresh(REF)])
+    expect(peak).toBe(1)
+    expect(t.fetches).toHaveLength(2)
+    expect(t.reds).toHaveLength(1)
+  })
+
   it('retries on the next poll when the hook throws, and saves the outcome when it succeeds', async () => {
     const t = setup({ watches: [setup().watch()] })
     let calls = 0
