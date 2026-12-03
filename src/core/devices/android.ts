@@ -1,5 +1,4 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import { accessSync, constants, statSync } from 'node:fs'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { DeviceInfo, DeviceTarget } from '@shared/domain'
@@ -7,6 +6,7 @@ import { describeTarget } from '@shared/domain-helpers'
 import { AppError } from '../errors'
 import { commandEnv } from '../exec'
 import { findExecutable } from '../providers/executable'
+import { isExecutable, runTool, tail } from './tools'
 import type { DeviceDriver, DriverContext, DriverLease } from './types'
 
 type AndroidTarget = Extract<DeviceTarget, { kind: 'android' }>
@@ -37,20 +37,9 @@ const AVD_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 /** The emulator console ports adb scans: even numbers from 5554 (`emulator-5554` is the first emulator's serial). */
 const FIRST_PORT = 5554
 const LAST_PORT = 5682
-const TOOL_TIMEOUT_MS = 15_000
 const STDERR_TAIL = 4096
 /** Settings the emulator reads to find AVDs kept somewhere other than `~/.android`. Locations, not secrets. */
 const AVD_LOCATION_KEYS = ['ANDROID_AVD_HOME', 'ANDROID_USER_HOME', 'ANDROID_EMULATOR_HOME', 'ANDROID_PREFS_ROOT'] as const
-
-function isExecutable(path: string): boolean {
-  try {
-    if (!statSync(path).isFile()) return false
-    accessSync(path, constants.X_OK)
-    return true
-  } catch {
-    return false
-  }
-}
 
 /**
  * Where the Android tools are: `ANDROID_HOME`, `ANDROID_SDK_ROOT`, the folder Android Studio installs into, then PATH.
@@ -78,20 +67,6 @@ export function findAndroidTools(options: AndroidDriverOptions = {}): AndroidToo
 const MISSING_EMULATOR =
   'The Android emulator was not found. Install Android Studio (or the SDK command-line tools with the emulator package), and set ANDROID_HOME if the SDK is not in the default folder.'
 const MISSING_ADB = 'adb (Android SDK platform-tools) was not found. Install platform-tools from Android Studio’s SDK Manager.'
-
-interface ToolResult {
-  ok: boolean
-  stdout: string
-}
-
-/** Runs a tool with `execFile` (never a shell) and a time limit. A failure is a result, not an exception. */
-function runTool(file: string, args: string[], env: NodeJS.ProcessEnv, signal?: AbortSignal, timeoutMs = TOOL_TIMEOUT_MS): Promise<ToolResult> {
-  return new Promise((resolve) => {
-    execFile(file, args, { env, timeout: timeoutMs, maxBuffer: 1024 * 1024, ...(signal ? { signal } : {}) }, (error, stdout) =>
-      resolve({ ok: !error, stdout: String(stdout ?? '') })
-    )
-  })
-}
 
 const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve) => {
@@ -252,8 +227,8 @@ export function createAndroidDriver(options: AndroidDriverOptions = {}): DeviceD
           if (context.signal.aborted) throw new AppError('Cancelled', 'cancelled')
           if (spawnError) throw new AppError(`Could not start the Android emulator: ${spawnError.message}`, 'config')
           if (child && (child.exitCode !== null || child.signalCode !== null)) {
-            const tail = stderr.trim().split('\n').slice(-6).join('\n')
-            throw new AppError(`The emulator for "${avd}" stopped while starting${tail ? `:\n${tail}` : '.'}`, 'config')
+            const said = tail(stderr)
+            throw new AppError(`The emulator for "${avd}" stopped while starting${said ? `:\n${said}` : '.'}`, 'config')
           }
           const left = deadline - Date.now()
           if (left <= 0) throw new AppError(`"${avd}" did not finish booting within ${Math.round(deadlineMs / 1000)}s. Raise the boot time limit on the step, or try a cold boot.`, 'timeout')

@@ -124,7 +124,7 @@ Stage cards across the top show each step: done, running or waiting for you. Cli
 | **Loop** | Steps repeated until a stop phrase appears or a max count is hit (e.g. review ↔ refine). |
 | **Parallel group** | Steps that run at the same time; outputs are merged. |
 | **Command step** | Runs a shell command in the project instead of calling a model. |
-| **Device target** | The browser or Android emulator (later: iOS simulator) a command step runs against. Prepared after you approve. |
+| **Device target** | The browser, Android emulator or iOS simulator a command step runs against. Prepared after you approve. |
 | **Pull request step** | Commits the run's changes, pushes the branch and opens a pull request. Always asks first. |
 | **Workspace** | Where a run works: the project folder, a new branch, or a new git worktree. |
 | **Condition** | Skip a step unless an earlier output contains (or matches) some text. |

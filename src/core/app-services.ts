@@ -24,6 +24,7 @@ import { createIntegrationService, normalizeIntegrationSettings } from './integr
 import { RunManager } from './engine/run-manager'
 import { createAndroidDriver } from './devices/android'
 import { createBrowserDriver } from './devices/browser'
+import { createIosDriver } from './devices/ios'
 import { deviceChecks } from './devices/checks'
 import { DeviceManager } from './devices/manager'
 import type { DeviceDriver } from './devices/types'
@@ -146,6 +147,7 @@ export function createAppServices(host: Host, options: ServiceOptions = {}): App
   const devices = new DeviceManager({
     browser: createBrowserDriver(),
     android: createAndroidDriver(),
+    ios: createIosDriver(),
     ...Object.fromEntries((options.deviceDrivers ?? []).map((driver) => [driver.kind, driver]))
   })
 

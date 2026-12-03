@@ -1,14 +1,16 @@
 import type { DoctorCheck } from '@shared/domain'
 import { findAndroidTools, type AndroidDriverOptions } from './android'
 import { headedSupport, type BrowserDriverOptions } from './browser'
+import { iosCheck, type IosDriverOptions } from './ios'
 
 /** Setup rows for device targets. Names and what to do about a gap, never paths of the user's files. */
-export function deviceChecks(options: BrowserDriverOptions & AndroidDriverOptions = {}): DoctorCheck[] {
+export async function deviceChecks(options: BrowserDriverOptions & AndroidDriverOptions & IosDriverOptions = {}): Promise<DoctorCheck[]> {
   const platform = options.platform ?? process.platform
   if (platform !== 'linux' && platform !== 'darwin') {
     return [{ id: 'devices-browser', label: 'Browser tests', status: 'warn', detail: 'Device targets are available on Linux and macOS.' }]
   }
-  return [browserCheck(options), androidCheck(options)]
+  // iOS simulators exist only on macOS; elsewhere the row would only say so, on every check.
+  return [browserCheck(options), androidCheck(options), ...(platform === 'darwin' ? [await iosCheck(options)] : [])]
 }
 
 function browserCheck(options: BrowserDriverOptions): DoctorCheck {

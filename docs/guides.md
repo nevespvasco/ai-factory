@@ -77,8 +77,8 @@ A command step can name a **device target**: the device its command runs against
 your command, and cleans up afterwards. The command text stays exactly what you wrote and approved.
 
 > [!NOTE]
-> **Early feature.** **Browser** and **Android emulator** targets work today; iOS simulator targets are planned. There is
-> no editor for targets yet: add one to a workflow file (see below).
+> **Early feature.** **Browser**, **Android emulator** and **iOS simulator** targets work today. There is no editor for
+> targets yet: add one to a workflow file (see below).
 
 ### Targets
 
@@ -86,7 +86,7 @@ your command, and cleans up afterwards. The command text stays exactly what you 
 | --- | --- | --- |
 | `browser` | `browser`: `chromium` (default), `firefox` or `webkit` · `headless`: `true` (default) or `false` | Your project's own test runner starts the browser. |
 | `android` | `avd`: the emulator name (`emulator -list-avds`) · `headless`: `true` (default) or `false` · `coldBoot` | Linux and macOS. Needs the Android SDK emulator and `adb` (Android Studio); set `ANDROID_HOME` if the SDK is not in the default folder. An emulator that is already running is used as it is and left running. The command gets `ANDROID_SERIAL`. |
-| `ios` *(planned)* | `device`: a simulator name or UDID · `runtime` (optional) | macOS only. |
+| `ios` | `device`: a simulator name or UDID (`xcrun simctl list devices`) · `runtime` (optional, e.g. `18.2`) | macOS only. Needs Xcode and an iOS simulator runtime. Without `runtime`, a name that exists under several runtimes gets the booted one, else the newest. Boots without opening the Simulator app; a simulator that is already booted is used as it is and left running. The command gets `SIMULATOR_UDID` (for example `xcodebuild test -destination "id=$SIMULATOR_UDID"`). |
 
 Every target also takes:
 

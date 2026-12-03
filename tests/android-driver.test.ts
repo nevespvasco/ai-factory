@@ -240,16 +240,16 @@ describe('Android driver: when booting goes wrong', () => {
 describe('Android row in the setup checklist', () => {
   it('reports the emulator as ready, or as not set up with what to install, without failing the check', async () => {
     const sdk = await fakeSdk(['Pixel_8'])
-    const ready = deviceChecks({ env: { ANDROID_HOME: sdk.sdk }, platform: 'linux', homeDir: sdk.root, findExecutable: () => null })
+    const ready = await deviceChecks({ env: { ANDROID_HOME: sdk.sdk }, platform: 'linux', homeDir: sdk.root, findExecutable: () => null })
     expect(ready.map((c) => c.id)).toEqual(['devices-browser', 'devices-android'])
     expect(ready[1]).toMatchObject({ status: 'ok', detail: expect.stringMatching(/emulator and adb were found/) })
 
     const empty = await tempDir('aif-home-')
-    const missing = deviceChecks({ env: {}, platform: 'linux', homeDir: empty, findExecutable: () => null })[1]
+    const missing = (await deviceChecks({ env: {}, platform: 'linux', homeDir: empty, findExecutable: () => null }))[1]
     expect(missing).toMatchObject({ status: 'ok', detail: expect.stringMatching(/Not set up/), fix: expect.stringMatching(/Android Studio/) })
 
     const noAdb = await fakeSdk(['Pixel_8'], { adb: false })
-    expect(deviceChecks({ env: { ANDROID_HOME: noAdb.sdk }, platform: 'linux', homeDir: noAdb.root, findExecutable: () => null })[1]).toMatchObject({
+    expect((await deviceChecks({ env: { ANDROID_HOME: noAdb.sdk }, platform: 'linux', homeDir: noAdb.root, findExecutable: () => null }))[1]).toMatchObject({
       fix: expect.stringMatching(/platform-tools/)
     })
   })

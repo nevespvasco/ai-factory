@@ -166,10 +166,10 @@ describe('browser driver', () => {
     expect(list[1]?.note).toMatch(/Playwright browser folder/)
   })
 
-  it('reports setup rows without failing when headed is not possible', () => {
-    expect(deviceChecks({ env: {}, platform: 'linux', findExecutable: noExe })[0]).toMatchObject({ status: 'ok', fix: expect.stringContaining('xvfb') })
-    expect(deviceChecks({ env: { DISPLAY: ':0' }, platform: 'linux', findExecutable: noExe })[0]).toMatchObject({ status: 'ok', detail: expect.stringContaining('current display') })
-    expect(deviceChecks({ env: {}, platform: 'win32' })[0]).toMatchObject({ status: 'warn' })
+  it('reports setup rows without failing when headed is not possible', async () => {
+    expect((await deviceChecks({ env: {}, platform: 'linux', findExecutable: noExe }))[0]).toMatchObject({ status: 'ok', fix: expect.stringContaining('xvfb') })
+    expect((await deviceChecks({ env: { DISPLAY: ':0' }, platform: 'linux', findExecutable: noExe }))[0]).toMatchObject({ status: 'ok', detail: expect.stringContaining('current display') })
+    expect((await deviceChecks({ env: {}, platform: 'win32' }))[0]).toMatchObject({ status: 'warn' })
   })
 })
 

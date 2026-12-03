@@ -235,8 +235,11 @@ the command text; a model step with a target fails the run.
   fails with what to install. `createAndroidDriver` (`core/devices/android.ts`) finds the SDK (`findAndroidTools`), lists
   AVDs, reuses one adb already sees running, or starts the emulator detached on a free console port and polls
   `sys.boot_completed` within `bootTimeoutSec`; the lease carries `ANDROID_SERIAL` and the SDK folders, and release stops
-  only what it started. Tools run through `execFile`/`spawn`, never a shell. `devices.list()` reports each device with
-  `available` and a `reason`. The iOS driver is not built yet: that kind fails with "not available in this build".
+  only what it started. `createIosDriver` (`core/devices/ios.ts`, macOS only) reads `xcrun simctl list devices --json`
+  (`parseSimulators`), picks the simulator by UDID or name and runtime (`pickSimulator`), reuses one already booted, or runs
+  `simctl boot` then `simctl bootstatus` within `bootTimeoutSec`; the lease carries `SIMULATOR_UDID`, and release shuts
+  down only what it booted. Tools run through `execFile`/`spawn` (`core/devices/tools.ts`), never a shell.
+  `devices.list()` reports each device with `available` and a `reason`.
 
 ## 6. Providers
 
