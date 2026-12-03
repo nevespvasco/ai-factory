@@ -22,6 +22,7 @@ import { runDoctor } from './doctor'
 import { createCiService, type CiService } from './integrations/ci-service'
 import { createIntegrationService, normalizeIntegrationSettings } from './integrations/service'
 import { RunManager } from './engine/run-manager'
+import { createAndroidDriver } from './devices/android'
 import { createBrowserDriver } from './devices/browser'
 import { deviceChecks } from './devices/checks'
 import { DeviceManager } from './devices/manager'
@@ -144,6 +145,7 @@ export function createAppServices(host: Host, options: ServiceOptions = {}): App
 
   const devices = new DeviceManager({
     browser: createBrowserDriver(),
+    android: createAndroidDriver(),
     ...Object.fromEntries((options.deviceDrivers ?? []).map((driver) => [driver.kind, driver]))
   })
 
