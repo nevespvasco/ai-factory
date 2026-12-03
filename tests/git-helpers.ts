@@ -1,21 +1,29 @@
 import { execFileSync } from 'node:child_process'
+import { accessSync, constants } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { tempDir } from './helpers'
 
-/** Whether the `git` CLI is installed; git tests skip when it is not. */
-export const hasGit = (() => {
-  try {
-    execFileSync('git', ['--version'], { stdio: 'ignore' })
-    return true
-  } catch {
-    return false
+/** The absolute path of the `git` CLI, found once on PATH, or undefined when it is not installed. */
+const gitBinary = (() => {
+  for (const dir of (process.env.PATH ?? '').split(delimiter)) {
+    const candidate = join(dir, 'git')
+    try {
+      accessSync(candidate, constants.X_OK)
+      return candidate
+    } catch {
+      /* not in this directory */
+    }
   }
+  return undefined
 })()
+
+/** Whether the `git` CLI is installed; git tests skip when it is not. */
+export const hasGit = gitBinary !== undefined
 
 /** Runs git in `cwd` with a fixed identity and no signing, returning trimmed stdout. */
 export const git = (cwd: string, ...args: string[]) =>
-  execFileSync('git', ['-c', 'commit.gpgsign=false', ...args], {
+  execFileSync(gitBinary as string, ['-c', 'commit.gpgsign=false', ...args], {
     cwd,
     encoding: 'utf8',
     env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
