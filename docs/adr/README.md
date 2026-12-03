@@ -33,3 +33,4 @@ To change a decision, write a new ADR that supersedes the old one (set the old o
 | [0023](0023-the-ai-section-of-a-pull-request-description.md) | The AI section of a pull request description: marked, previewed, human text untouched | Accepted |
 | [0024](0024-project-folder-first.md) | The project folder is chosen first: a first step for new factories, Context before Design | Accepted |
 | [0025](0025-model-strategy-per-step-kind.md) | Model strategy: provider and model per step kind, one pure resolver, a recommended preset the user applies | Accepted |
+| [0026](0026-daily-limits-per-provider-and-forecast.md) | Daily limits per provider and in tokens, with a forecast from recent runs before each run | Accepted |

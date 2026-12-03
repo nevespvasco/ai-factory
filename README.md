@@ -11,7 +11,8 @@ endpoint, or a local model. Human approval gates and review/refine loops keep yo
   conditional steps, parallel groups, reject-with-feedback retries, and resume from the failed step
 * **Run your tests in the loop**: command steps run a shell command in the project (always behind an approval unless
   you trust the factory), so *generate → test → fix* loops work end to end
-* **Cost and budgets**: per-provider price lists, estimated cost per step and run, and a token/cost budget that stops a run
+* **Cost and budgets**: per-provider price lists, estimated cost per step and run, a token/cost budget that stops a run,
+  and daily limits (cost or tokens, all providers or per provider) with a warning before a run that would pass one
 * **Git-aware**: branch and changes at a glance, real diffs before overwriting a file, commit the files a run applied,
   and a `{{diff}}` variable for review workflows
 * **GitHub and Notion** (opt-in): a **Work** inbox with your review requests, assigned issues, pull requests and a Notion
@@ -119,8 +120,21 @@ Parallel review templates offer "Use a security skill if one is available"; the 
 ### Costs
 
 Hosted providers ship without prices because they change. Enter your own in **Settings → Providers → Pricing** (USD per
-million tokens, `*` as a fallback). Costs are estimates and steps without a price are left out of the total. A factory
-budget (max cost and/or max tokens) fails the run once it is exceeded.
+million tokens, `*` as a fallback). Costs are estimates and steps without a price are left out of the total. The run
+view shows tokens (in and out) and cost per step and per run; History shows the cost.
+
+A factory budget (max cost and/or max tokens) fails the run once it is exceeded.
+
+*Daily limits* cap a whole day, counted from local midnight, in USD and/or in tokens. Tokens count whether or not a
+provider is priced, so they also work for a CLI on a subscription.
+
+* **All providers together:** Settings → General → Daily limits, which also shows today's use against each limit.
+* **One provider:** Settings → Providers → *provider* → Daily limits.
+
+A new run is refused when a limit it would use is already reached. A provider's limit only blocks runs that call that
+provider. Before you press Run, the Run tab estimates the next run from that factory's recent runs: it warns (and asks
+to confirm) when a typical run would pass a limit, and notes when only the costliest recent run would. A run in
+progress is never stopped by a daily limit.
 
 ### Schedules
 
@@ -181,8 +195,8 @@ your own git credentials. Design and limits: [ADR-0021](docs/adr/0021-pushing-a-
 [ADR-0023](docs/adr/0023-the-ai-section-of-a-pull-request-description.md).
 
 Text from issues, pull requests and pages was written by other people; it is passed to the model as data and the shipped
-templates say so, but still read what you approve. A *daily budget* (Settings → General) refuses new runs once the day's
-estimated cost is reached. Details and limits: [ADR-0016](docs/adr/0016-github-and-notion-integrations.md); what is not
+templates say so, but still read what you approve. *Daily limits* (Settings → General, and per provider) refuse new runs once a
+limit the run would use is reached. Details and limits: [ADR-0016](docs/adr/0016-github-and-notion-integrations.md); what is not
 built yet: [docs/roadmap-gaps.md](docs/roadmap-gaps.md).
 
 ### Workflows in the project

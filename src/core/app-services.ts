@@ -30,6 +30,7 @@ import { ProviderRegistry } from './providers/registry'
 import { searchRuns } from './run-search'
 import { createSkillService, type SkillServiceDeps } from './skills/service'
 import { Scheduler } from './scheduler'
+import { createSpendService } from './spend'
 import { FileSecretStore, type Cipher } from './store/secrets'
 import { FactoryStore, MemoryStore, ProviderStore, RunStore, SettingsStore } from './store/stores'
 import { TEMPLATES } from './templates'
@@ -105,6 +106,17 @@ export function createAppServices(host: Host, options: ServiceOptions = {}): App
     webHosts: () => integrations.githubWebHosts()
   })
 
+  const spend = createSpendService({
+    runs,
+    providers: () => providers.list(),
+    settings: () => settings.get(),
+    getFactory: (id) => factories.get(id),
+    firstUsableProvider: async () => {
+      for (const candidate of await providers.list()) if (await registry.isUsable(candidate)) return candidate.id
+      return undefined
+    }
+  })
+
   const manager = new RunManager({
     runs,
     getFactory: (id) => factories.get(id),
@@ -117,7 +129,7 @@ export function createAppServices(host: Host, options: ServiceOptions = {}): App
     buildDiff: (factory) => buildDiffBlock(factory.context.projectPath),
     buildItem: (origin) => integrations.itemText(origin),
     resolveOrigin: async (ref) => (await integrations.resolveOrigin(ref)).origin,
-    dailyBudgetUsd: async () => (await settings.get()).dailyBudgetUsd,
+    assertDailyLimits: (factory, override, kindModels) => spend.assertCanStart(factory, override, kindModels),
     appKindModels: async () => (await settings.get()).kindModels,
     resolveSkills: (factory, names) => skills.resolveForRun(factory, names),
     runCommand,
@@ -410,6 +422,11 @@ export function createAppServices(host: Host, options: ServiceOptions = {}): App
     },
 
     scheduler: { list: () => scheduler.list() },
+
+    spend: {
+      today: () => spend.today(),
+      forecast: (options) => spend.forecast(options)
+    },
 
     integrations: { ...integrations.api, ...ciService.api },
     skills: {
