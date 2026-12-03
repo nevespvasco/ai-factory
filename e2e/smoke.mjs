@@ -261,7 +261,7 @@ try {
   await waitFor('skill approval', async () => (await api('runs.get', skillRun1))?.status === 'awaiting-approval')
   const gated = (await api('runs.get', skillRun1)).stepRuns.find((s) => s.status === 'awaiting-approval')
   if (gated.gate !== 'before' || gated.skills?.[0]?.name !== 'sec-audit' || gated.skills[0].trusted) throw new Error(`skill gate: ${JSON.stringify(gated)}`)
-  await api('runs.resolveApproval', skillRun1, gated.path, { action: 'approve' })
+  await waitFor('skill approval to be accepted', async () => api('runs.resolveApproval', skillRun1, gated.path, { action: 'approve' }).then(() => true, () => false))
   if ((await finish(skillRun1)).status !== 'succeeded') throw new Error('skill run failed')
   const sent = systems[sysBefore] ?? ''
   if (!sent.includes('E2E-SKILL-TEXT') || !sent.includes('E2E-REFERENCE-TEXT') || !sent.includes('{{input}}') || sent.includes('check it')) throw new Error(`system prompt: ${sent.slice(0, 400)}`)

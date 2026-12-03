@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { FactorySchema, StepSchema, type Factory, type RunEvent } from '../src/shared/domain'
+import { FactorySchema, StepSchema, type Factory, type RunEvent, type StepRun } from '../src/shared/domain'
 import { buildSkillSection, renderSkill } from '../src/core/skills/render'
 import { loadBundle } from '../src/core/skills/bundle'
 import { parseFrontmatter } from '../src/core/skills/frontmatter'
@@ -111,11 +111,16 @@ async function factoryWith(api: AppServices, project: string, steps: unknown[], 
 
 const modelStep = (id: string, extra: Record<string, unknown> = {}) => ({ id, title: id, kind: 'review', prompt: `Review {{input}} (${id})`, ...extra })
 
-async function finished(api: AppServices, runId: string, onWait?: () => Promise<void>) {
-  for (let i = 0; i < 400; i++) {
+/**
+ * Waits for a run to end. While it is awaiting approval, `onWait` is retried until it returns true: the run snapshot
+ * says "awaiting-approval" a moment before the engine registers the pending decision, so an early answer can miss.
+ */
+async function finished(api: AppServices, runId: string, onWait?: () => Promise<boolean>) {
+  let handled = false
+  for (let i = 0; i < 600; i++) {
     const run = await api.runs.get(runId)
     if (run && !['running', 'awaiting-approval'].includes(run.status)) return run
-    if (run?.status === 'awaiting-approval') await onWait?.()
+    if (run?.status === 'awaiting-approval' && onWait && !handled) handled = await onWait().catch(() => false)
     await new Promise((r) => setTimeout(r, 15))
   }
   throw new Error('run did not finish')
@@ -247,15 +252,15 @@ describe('use in runs', () => {
 
     // First time: the content is unknown, so the step waits for a human.
     const first = await api.runs.start({ factoryId: factory.id, input: 'UNIQUE-INPUT-42 {{steps.r.output}}' })
-    let sawGate = false
+    let gated: StepRun | undefined
     const run1 = await finished(api, first.runId, async () => {
       const pending = (await api.runs.get(first.runId))?.stepRuns.find((s) => s.status === 'awaiting-approval')
-      if (!pending) return
-      sawGate = true
-      expect(pending.skills).toEqual([expect.objectContaining({ name: 'security-audit', source: 'project', trusted: false })])
+      if (!pending) return false
       await api.runs.resolveApproval(first.runId, pending.path, { action: 'approve' })
+      gated = pending
+      return true
     })
-    expect(sawGate).toBe(true)
+    expect(gated?.skills).toEqual([expect.objectContaining({ name: 'security-audit', source: 'project', trusted: false })])
     expect(run1.status).toBe('succeeded')
 
     const sent = model.seen[0]
