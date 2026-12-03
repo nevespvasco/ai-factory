@@ -740,7 +740,7 @@ export function createMockApi(): FactoryApi {
         const files = treeFiles(ignored).filter((file) => context.include.some((pattern) => matches(file, pattern)))
         const sensitive = files.filter((file) => isSecretFile(file, file.slice(file.lastIndexOf('/') + 1), false))
         const blocks = files.map((file) => `=== ${file} ===\n${`// ${file}\nexport const placeholder = true\n`.repeat(6)}`)
-        const tree = context.includeTree ? `Project tree:\n${treeFiles(ignored).map(f) => `  ${f}`).join('\n')}\n\n` : ''
+        const tree = context.includeTree ? `Project tree:\n${treeFiles(ignored).map((f) => `  ${f}`).join('\n')}\n\n` : ''
         let text = tree + blocks.join('\n')
         const truncated = text.length > context.maxBytes
         if (truncated) text = text.slice(0, context.maxBytes)
