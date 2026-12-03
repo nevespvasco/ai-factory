@@ -16,7 +16,7 @@ interface Held {
 }
 
 /**
- * Owns the devices Forgeloop prepared for command steps (ADR-0030).
+ * Owns the devices Forgeloop prepared for command steps (ADR-0035).
  *
  * One holder per device at a time (a second step or run waits, and can be cancelled while it waits). A `keep: 'run'`
  * device is reused by the run's later steps (a test → fix loop boots once) and released when the run ends; a

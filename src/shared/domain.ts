@@ -196,7 +196,7 @@ export const PullRequestConfigSchema = z.object({
 export type PullRequestConfig = z.infer<typeof PullRequestConfigSchema>
 
 /**
- * Where a command step runs (ADR-0030). Structured data only: the command text stays literal and approved, and
+ * Where a command step runs (ADR-0035). Structured data only: the command text stays literal and approved, and
  * the target decides which device Forgeloop prepares and which environment the command gets.
  */
 const DeviceTargetCommon = {

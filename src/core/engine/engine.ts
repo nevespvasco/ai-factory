@@ -107,7 +107,7 @@ export interface EngineHost {
     open(input: { run: Run; plan: PullRequestPlan; signal: AbortSignal }): Promise<PullRequestOutcome>
   }
   /**
-   * Prepares the device a command step's `target` names (ADR-0030). Optional so hosts without devices keep working;
+   * Prepares the device a command step's `target` names (ADR-0035). Optional so hosts without devices keep working;
    * a step that has a target then fails with a clear message. Called only after the step's approval.
    */
   devices?: { acquire(target: DeviceTarget, signal: AbortSignal): Promise<DeviceHandle> }
