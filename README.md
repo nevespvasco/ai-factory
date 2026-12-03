@@ -107,7 +107,8 @@ stops for you before it closes, and the **spark** of model output glowing at the
     <td valign="top">
       <h4>🧩 Start fast</h4>
       Templates for features, refactors, debugging, code review, tests, docs, PR descriptions, test-and-fix loops and
-      parallel review. Describe a goal and get proposed steps. Run on a schedule while the app is open.
+      parallel review, plus your own: save any factory as a template. Describe a goal and get proposed steps. Run on a
+      schedule while the app is open.
     </td>
     <td valign="top">
       <h4>🔐 Private by design</h4>
@@ -136,6 +137,11 @@ Download the latest build from the [Releases](https://github.com/nevespvasco/ai-
    it and you see exactly what the steps will receive as `{{files}}`. Without one, `{{files}}` steps and command steps
    fail, `{{diff}}` is empty and proposed files cannot be applied; choose **Skip for now** if the factory does not need
    your code, and set it later on the **Context** tab (next to **Run**).
+   To reuse a workflow you built, open its actions menu and choose **Save as template…**. It then shows up under
+   **Your templates** on the Templates page, where you can edit its name, description and group or delete it.
+   A template keeps the steps, prompts and context settings. It does not keep the project folder, command trust, the
+   schedule, the budget or the pin, so a factory made from it always starts untrusted and unscheduled. Provider and
+   model choices on steps are kept, and cleared if that provider no longer exists.
 3. On the **Run** tab describe the task and press <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Enter</kbd>. If a step needs the
    project and no folder is set, the Run tab says so and offers **Choose folder…** before the run starts.
    A row of stage cards across the top of the run shows every step left to right: what finished, what is running
