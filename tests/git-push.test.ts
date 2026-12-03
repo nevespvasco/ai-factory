@@ -51,7 +51,7 @@ describe('remoteRepoOf', () => {
     expect(remoteRepoOf('https://github.com/acme/api/')).toBe('acme/api')
   })
   it('refuses transports that run programs, options, local paths and junk', () => {
-    for (const bad of ['ext::sh -c touch /tmp/x', '-oProxyCommand=evil', '--upload-pack=x', 'git://github.com/acme/api.git', 'http://github.com/acme/api', 'file:///tmp/acme/api.git', '/tmp/acme/api.git', 'https://github.com/acme', 'fd::3', '', 'https://github.com/ac me/api'])
+    for (const bad of ['ext::sh -c touch /tmp/x', '-oProxyCommand=evil', '--upload-pack=x', 'git://github.com/acme/api.git', 'http://github.com/acme/api', 'file:///tmp/acme/api.git', '/tmp/acme/api.git', 'https://github.com/acme', 'fd::3', '', 'https://github.com/ac me/api', 'https://github.com/a.b/api', 'https://github.com/acme/..'])
       expect(remoteRepoOf(bad), bad).toBeNull()
   })
   it('accepts local paths only when told to (tests)', () => {

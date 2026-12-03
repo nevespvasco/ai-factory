@@ -257,7 +257,7 @@ export function remoteRepoOf(url: string, allowLocal = false): string | null {
   const lastTwo = (path: string): string | null => {
     const parts = path.replace(/\/+$/, '').replace(/\.git$/, '').split('/').filter(Boolean)
     const [owner, name] = parts.slice(-2)
-    return owner && name && /^[A-Za-z0-9_.-]+$/.test(owner) && /^[A-Za-z0-9_.-]+$/.test(name) ? `${owner}/${name}` : null
+    return owner && name && /^[A-Za-z0-9_-]+$/.test(owner) && /^(?!\.{1,2}$)[A-Za-z0-9_.-]+$/.test(name) ? `${owner}/${name}` : null
   }
   const scp = /^(?:[A-Za-z0-9_.-]+@)?[A-Za-z0-9.-]+:(?!\/\/)(.+)$/.exec(text)
   if (scp && !/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return lastTwo(scp[1] as string)
@@ -293,7 +293,7 @@ export async function gitPush(input: PushInput): Promise<{ remote: string; branc
   const root = await projectRoot(input.projectPath)
   if (!(await isRepo(root))) throw new AppError('This folder is not a git repository.', 'invalid')
   const branch = await validBranchName(root, input.branch)
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(input.repo)) throw new AppError('That is not a valid repository name.', 'invalid')
+  if (!/^[A-Za-z0-9_-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/.test(input.repo)) throw new AppError('That is not a valid repository name.', 'invalid')
 
   const current = firstLine((await run(root, ['symbolic-ref', '--short', 'HEAD'])).stdout)
   if (current !== branch)

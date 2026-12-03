@@ -6,8 +6,8 @@
  */
 import { z } from 'zod'
 
-/** `owner/name`, the same shape `WorkItemRef` uses for GitHub. */
-export const REPO_PATTERN = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/
+/** `owner/name`. No dots in the owner and no `.` or `..` as the name, so it can never form a path that escapes `/repos/…`. */
+export const REPO_PATTERN = /^[A-Za-z0-9_-]{1,100}\/(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}$/
 
 /** A pull request, by repository and number. Validated again in core: the renderer is not trusted. */
 export const PrRefSchema = z.object({

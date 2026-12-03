@@ -246,6 +246,7 @@ describe('CiWatcher watch list', () => {
     expect(second.watch.ref).toEqual(REF)
     await expect(t.watcher.add({ repo: 'not a repo', number: 1 })).rejects.toThrow(/not a valid pull request/)
     await expect(t.watcher.add({ repo: 'acme/api', number: 0 })).rejects.toThrow(/not a valid/)
+    for (const repo of ['a.b/api', 'acme/..', 'acme/.', '../x', 'acme/api/extra']) await expect(t.watcher.add({ repo, number: 1 })).rejects.toThrow(/not a valid pull request/)
     for (let i = 0; i < MAX_WATCHES; i++) t.store.set(`x#${i}`, setup().watch({ ref: { repo: 'o/r', number: i + 100 } }))
     await expect(t.watcher.add({ repo: 'acme/api', number: 99 })).rejects.toThrow(/already following/)
   })

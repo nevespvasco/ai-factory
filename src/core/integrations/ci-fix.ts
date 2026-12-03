@@ -43,10 +43,14 @@ export interface CiFixDeps {
 }
 
 /**
- * `requestId` is limited to `[\w.:-]` and 100 characters, and a repository name has `/`, so the pull request part is
- * a short digest. The SHA stays readable, which is what makes "one run per commit" visible in history.
+ * `ci-fix:<repo>#<n>:<headSha>`, lower-cased because GitHub names are case-insensitive. `requestId` allows 100
+ * characters and a repository name alone can take 201, so a name that does not fit is replaced by a short digest of
+ * itself. Either way the id is a pure function of the pull request and the commit, which is what makes "one run per
+ * commit" hold across restarts and retries.
  */
 export function ciFixRequestId(ref: PrRef, headSha: string): string {
+  const literal = `ci-fix:${ref.repo.toLowerCase()}#${ref.number}:${headSha}`
+  if (literal.length <= 100) return literal
   const digest = createHash('sha256').update(`${ref.repo.toLowerCase()}#${ref.number}`).digest('hex').slice(0, 12)
   return `ci-fix:${digest}:${headSha}`
 }

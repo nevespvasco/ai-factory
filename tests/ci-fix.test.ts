@@ -64,7 +64,8 @@ describe('decideCiFix', () => {
 describe('ciFixRequestId', () => {
   it('is a valid request id, one per pull request and commit', () => {
     const id = ciFixRequestId(REF, sha('a'))
-    expect(id).toMatch(/^[\w.:-]{1,100}$/)
+    expect(id).toBe(`ci-fix:acme/api#7:${sha('a')}`)
+    expect(id).toMatch(/^[\w.:#/@-]{1,100}$/)
     expect(id.endsWith(`:${sha('a')}`)).toBe(true)
     expect(id.startsWith('ci-fix:')).toBe(true)
     expect(ciFixRequestId(REF, sha('a'))).toBe(id)
@@ -72,7 +73,10 @@ describe('ciFixRequestId', () => {
     expect(ciFixRequestId(REF, sha('b'))).not.toBe(id)
     expect(ciFixRequestId({ repo: 'acme/api', number: 8 }, sha('a'))).not.toBe(id)
     expect(ciFixRequestId({ repo: 'a/b-1', number: 2 }, sha('a'))).not.toBe(ciFixRequestId({ repo: 'a/b', number: 12 }, sha('a')))
-    expect(ciFixRequestId({ repo: 'x'.repeat(100) + '/' + 'y'.repeat(100), number: 2_000_000_000 }, sha('a')).length).toBeLessThanOrEqual(100)
+    const long = ciFixRequestId({ repo: 'x'.repeat(100) + '/' + 'y'.repeat(100), number: 2_000_000_000 }, sha('a'))
+    expect(long.length).toBeLessThanOrEqual(100)
+    expect(long).toMatch(/^[\w.:#/@-]{1,100}$/)
+    expect(long).not.toBe(ciFixRequestId({ repo: 'x'.repeat(100) + '/' + 'z'.repeat(100), number: 2_000_000_000 }, sha('a')))
   })
 })
 
