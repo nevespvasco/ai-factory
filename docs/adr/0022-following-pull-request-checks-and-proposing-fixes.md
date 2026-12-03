@@ -1,4 +1,4 @@
-# ADR-0021: Following pull request checks and proposing fixes (opt-in polling, bounded, proposals only)
+# ADR-0022: Following pull request checks and proposing fixes (opt-in polling, bounded, proposals only)
 
 * Status: Accepted
 * Date: 2026-12-03
@@ -40,7 +40,7 @@ checks* in Settings, *Propose a fix when checks fail* on the watch, and a fix wo
 5. **Command steps and `trustCommands` are untouched** (ADR-0010). The shipped `ci-fix` template has no command step;
    one the user adds still pauses for approval unless the factory is trusted.
 6. **The run only proposes.** Its `fix` step has an `after` gate. Files are applied, committed and pushed only through
-   the existing confirmed actions (ADR-0009, ADR-0014, [ADR-0020](0020-pushing-a-fix-to-the-pull-request-branch.md)).
+   the existing confirmed actions (ADR-0009, ADR-0014, [ADR-0021](0021-pushing-a-fix-to-the-pull-request-branch.md)).
    Nothing is written to GitHub by a watch.
 
 **Logs are hostile** (`core/integrations/ci-logs.ts`). They are fetched for at most six failed checks; control and bidi

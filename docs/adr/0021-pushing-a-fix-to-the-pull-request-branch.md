@@ -1,4 +1,4 @@
-# ADR-0020: Pushing a fix to the pull request branch: confirmed, never forced, pinned to the PR's repository
+# ADR-0021: Pushing a fix to the pull request branch: confirmed, never forced, pinned to the PR's repository
 
 * Status: Accepted
 * Date: 2026-12-03

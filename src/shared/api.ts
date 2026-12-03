@@ -217,7 +217,7 @@ export interface FactoryApi {
     /** Sends it. `digest` must be the one from the preview the user confirmed; the body is re-derived from the stored run, never taken from the UI. */
     publish(request: PublishRequest, digest: string): Promise<PublishResult>
 
-    /* Pull request checks (CI). Polling happens only while the app is open and only for pull requests the user follows (ADR-0021). */
+    /* Pull request checks (CI). Polling happens only while the app is open and only for pull requests the user follows (ADR-0022). */
 
     /** The pull request's head commit and checks, fetched now. Reads only. */
     getPrStatus(ref: PrRef): Promise<PrStatus>

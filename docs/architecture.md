@@ -272,9 +272,9 @@ gh auth token (opt.) ──┘   │             └─ NotionClient ─┘
 
 ### 8c. Pull request checks, fixes and descriptions
 
-Decisions: [ADR-0020](adr/0020-pushing-a-fix-to-the-pull-request-branch.md),
-[ADR-0021](adr/0021-following-pull-request-checks-and-proposing-fixes.md),
-[ADR-0022](adr/0022-the-ai-section-of-a-pull-request-description.md). Pure shared code: `shared/ci.ts` (schemas, the verdict
+Decisions: [ADR-0021](adr/0021-pushing-a-fix-to-the-pull-request-branch.md),
+[ADR-0022](adr/0022-following-pull-request-checks-and-proposing-fixes.md),
+[ADR-0023](adr/0023-the-ai-section-of-a-pull-request-description.md). Pure shared code: `shared/ci.ts` (schemas, the verdict
 over check runs, `isSettledRed`, staleness) and `shared/pr-description.ts` (the marked section).
 
 ```

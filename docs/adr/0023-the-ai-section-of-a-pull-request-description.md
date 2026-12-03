@@ -1,4 +1,4 @@
-# ADR-0022: The AI section of a pull request description: marked, previewed, and never touching human text
+# ADR-0023: The AI section of a pull request description: marked, previewed, and never touching human text
 
 * Status: Accepted
 * Date: 2026-12-03

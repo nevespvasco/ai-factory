@@ -86,10 +86,10 @@ Persisted shapes change **additively** (optional fields or Zod defaults). Breaki
   automatic writes.
 * Do not add network calls other than the model endpoints the user configured and the GitHub / Notion hosts the user
   switched on. No telemetry. Background polling exists only for pull requests the user follows, only while the app is open
-  ([ADR-0021](docs/adr/0021-following-pull-request-checks-and-proposing-fixes.md)); never poll for anything else or write
+  ([ADR-0022](docs/adr/0022-following-pull-request-checks-and-proposing-fixes.md)); never poll for anything else or write
   to GitHub without a previewed, confirmed step.
 * **CI logs are hostile**: they go through `core/integrations/ci-logs.ts` (scrub, cap, fence) and become run input, never a
-  command. A fix run only proposes; pushing goes through `gitPush` and is always user-confirmed ([ADR-0020](docs/adr/0020-pushing-a-fix-to-the-pull-request-branch.md)).
+  command. A fix run only proposes; pushing goes through `gitPush` and is always user-confirmed ([ADR-0021](docs/adr/0021-pushing-a-fix-to-the-pull-request-branch.md)).
 
 ## Conventions
 

@@ -151,9 +151,9 @@ app is closed, and only pull requests you follow are polled.
 
 Extra token permissions (fine-grained token): **Checks: read** (check runs and statuses), **Actions: read** (logs of failed
 jobs) and **Pull requests: write** (already needed for comments, also used for the description). Pushing needs none: it uses
-your own git credentials. Design and limits: [ADR-0020](docs/adr/0020-pushing-a-fix-to-the-pull-request-branch.md),
-[ADR-0021](docs/adr/0021-following-pull-request-checks-and-proposing-fixes.md),
-[ADR-0022](docs/adr/0022-the-ai-section-of-a-pull-request-description.md).
+your own git credentials. Design and limits: [ADR-0021](docs/adr/0021-pushing-a-fix-to-the-pull-request-branch.md),
+[ADR-0022](docs/adr/0022-following-pull-request-checks-and-proposing-fixes.md),
+[ADR-0023](docs/adr/0023-the-ai-section-of-a-pull-request-description.md).
 
 Text from issues, pull requests and pages was written by other people; it is passed to the model as data and the shipped
 templates say so, but still read what you approve. A *daily budget* (Settings → General) refuses new runs once the day's
