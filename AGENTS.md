@@ -74,7 +74,13 @@ Persisted shapes change **additively** (optional fields or Zod defaults). Breaki
   `core/project-files.ts` or `core/context/project-context.ts` (relative-path check, realpath-inside-root,
   no symlink following, size caps). Applying an artifact re-derives its content from the stored run and ignores
   what the UI sends back ([ADR-0009](docs/adr/0009-artifact-application-safety.md)). The one exception is a CLI provider's
-  own edits on an attended run with a project folder, never on `schedule`/`ci` runs ([ADR-0031](docs/adr/0031-cli-providers-may-edit-the-project.md)).
+  own edits on an attended run with a project folder, never on `schedule`/`ci` runs unless the factory opted in with
+  `unattendedCommandAccess` ([ADR-0031](docs/adr/0031-cli-providers-may-edit-the-project.md),
+  [ADR-0034](docs/adr/0034-cli-command-access.md)).
+* **Command access** (Claude CLI only; ADR-0034): `commandAccess` and `unattendedCommandAccess` are never exported, never in a
+  committed flow file, and reset on every import. The ask-first list wins at every level, so never use `bypassPermissions`.
+  The approval bridge fails closed: its socket lives in a `0700` folder, every question carries the token, and an
+  error or a missing answer is a denial. Entries go through `isValidCommandPattern` before they reach a permission rule.
 * **Context**: credential files (`.env*`, keys, `.npmrc`) are in the default ignore list and only the user's own UI may
   switch them off; imports, flow files and templates strip those switches (`stripSecretDefaults`) and the inspector alerts
   on included files that look like credentials ([ADR-0030](docs/adr/0030-context-ignore-defaults.md)).
@@ -93,6 +99,12 @@ Persisted shapes change **additively** (optional fields or Zod defaults). Breaki
   parsed with schemas; writes go `previewPublish` → `publish(request, digest)` with the body re-derived from the stored
   run and an `integration.published` event. Never let the UI supply what is posted. No background polling, no
   automatic writes.
+* **Pull requests from a run** ([ADR-0033](docs/adr/0033-opening-a-pull-request-from-a-run.md)): a `pull-request` step always
+  raises its approval gate (whatever `gate` or `trustCommands` say) and ignores text sent back with it. The plan
+  (repository, branch, files, text) is built in `core/integrations/pull-request.ts` from the run, never from the UI;
+  `open` re-checks the plan's fingerprint and writes nothing if the folder changed. Branch names from patterns are fixed
+  tokens, sanitised and validated by git, never template-rendered. `workspace.worktreeRoot` is machine-specific and never
+  exported. Pushing stays `gitPush`; the pull request goes through `ApiHttp` with the existing token.
 * Do not add network calls other than the model endpoints the user configured and the GitHub / Notion hosts the user
   switched on, plus a fetch from one of the project's own https/ssh git remotes that the user asks for by pressing a button
   ([ADR-0032](docs/adr/0032-pulling-from-a-git-remote.md)). No telemetry. Background polling exists only for pull requests the user follows, only while the app is open

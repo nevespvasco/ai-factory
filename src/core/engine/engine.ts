@@ -3,11 +3,15 @@ import {
   estimateTokens,
   newId,
   priceFor,
+  type ApprovalCommand,
+  type CommandAccess,
   type Condition,
   type Factory,
   type KindModels,
   type ModelSourceInfo,
   type Price,
+  type PullRequestOutcome,
+  type PullRequestPlan,
   type Run,
   type RunEvent,
   type RunTrigger,
@@ -18,11 +22,13 @@ import {
 } from '@shared/domain'
 import type { ApprovalDecision } from '@shared/api'
 import { renderTemplate } from '@shared/template'
+import { splitTitleAndBody } from '@shared/workspace-helpers'
 import type { ResolvedSkill, SkillSource } from '@shared/skills'
 import { AppError, errorMessage, isAbort } from '../errors'
 import type { CommandRequest, CommandResult } from '../exec'
-import type { ModelProvider } from '../providers/types'
+import type { ModelProvider, PermissionAnswer, PermissionAsk } from '../providers/types'
 import { buildSkillSection } from '../skills/render'
+import { resolveRunAccess } from './run-access'
 
 export interface ResolvedProvider {
   provider: ModelProvider
@@ -35,6 +41,10 @@ export interface ResolvedProvider {
   pricing?: Record<string, Price>
   /** A CLI provider that has `editArgs`: on an attended run with a project folder it edits files directly (ADR-0031). */
   canEditProject?: boolean
+  /** The provider can run commands as well (the Claude CLI that may edit): the factory's command access applies to it (ADR-0034). */
+  supportsCommandAccess?: boolean
+  /** That provider's own default command access, used by factories that do not set theirs. */
+  commandAccess?: CommandAccess
 }
 
 /** What the engine asks for when a model step starts. `providerId` / `model` are the step's own override. */
@@ -52,10 +62,13 @@ export type EngineEvent =
   | { type: 'step.started'; step: StepRun }
   | { type: 'step.delta'; path: string; text: string }
   | { type: 'step.finished'; step: StepRun }
-  | { type: 'approval.requested'; path: string; gate: 'before' | 'after'; step: StepRun }
-  | { type: 'approval.resolved'; path: string; action: 'approve' | 'reject'; edited: boolean; reason?: string; retry?: boolean }
+  | { type: 'approval.requested'; path: string; gate: 'before' | 'after' | 'command'; step: StepRun }
+  | { type: 'approval.resolved'; path: string; action: 'approve' | 'reject'; edited: boolean; reason?: string; retry?: boolean; command?: ApprovalCommand }
   | { type: 'memory.saved'; entryId: string; path: string }
   | { type: 'skill.used'; path: string; name: string; source: SkillSource; sha256: string; files: number; truncated: boolean; trusted: boolean }
+  | { type: 'git.committed'; sha: string; files: string[]; message: string }
+  | { type: 'git.pushed'; remote: string; branch: string; repo: string; sha: string }
+  | { type: 'pr.opened'; repo: string; number: number; url: string; head: string; base: string; draft: boolean; existing: boolean; path: string }
 
 /** Everything the engine needs from the outside world. */
 export interface EngineHost {
@@ -77,9 +90,17 @@ export interface EngineHost {
    * Resolves when a human decides. `signal` aborts just this wait (a parallel sibling failed);
    * the run-level cancellation must reject it too.
    */
-  requestApproval(path: string, gate: 'before' | 'after', signal?: AbortSignal): Promise<ApprovalDecision>
+  requestApproval(path: string, gate: 'before' | 'after' | 'command', signal?: AbortSignal): Promise<ApprovalDecision>
   /** Runs a shell command for a `command` step. The text is exactly what the user approved. */
   runCommand(command: string, options: CommandRequest): Promise<CommandResult>
+  /**
+   * Opening a pull request (ADR-0033). `prepare` works out what would be written; `open` writes it, and only after the
+   * step's approval. Optional so hosts without GitHub keep working; a pull-request step then fails with a clear message.
+   */
+  pullRequests?: {
+    prepare(input: { run: Run; step: Step; title: string; body: string }): Promise<PullRequestPlan>
+    open(input: { run: Run; plan: PullRequestPlan; signal: AbortSignal }): Promise<PullRequestOutcome>
+  }
   emit(event: EngineEvent): void | Promise<void>
 }
 
@@ -178,6 +199,9 @@ function evaluateCondition(when: Condition, previous: string, outputs: ReadonlyM
   return pass ? { pass } : { pass, reason: `Condition not met: ${source} ${when.op.replace('-', ' ')} "${clip(when.value)}".` }
 }
 
+/** Whether `{{name}}` appears in `text`: the lazily computed blocks are only built when something uses them. */
+const mentionsText = (text: string, name: string): boolean => new RegExp(`\\{\\{\\s*${name}\\s*\\}\\}`).test(text)
+
 /* --------------------------------- engine -------------------------------- */
 
 /** Per-call execution context: which signal governs a step, and whether it belongs to a parallel group. */
@@ -249,15 +273,11 @@ export async function executeRun(options: ExecuteOptions): Promise<Run> {
     else run.stepRuns[index] = step
   }
 
-  /** Wait for a human. Several gates can be open at once (parallel steps), so the run is "awaiting" until the last one closes. */
-  const gate = async (
-    step: StepRun,
-    which: 'before' | 'after',
-    ctx: Ctx,
-    retriesSoFar = 0
-  ): Promise<{ retry: false; decision: Extract<ApprovalDecision, { action: 'approve' }> } | { retry: true; reason: string }> => {
+  /** Opens a gate and waits for the human's decision. Several gates can be open at once (parallel steps), so the run is "awaiting" until the last one closes. */
+  const awaitDecision = async (step: StepRun, which: 'before' | 'after' | 'command', ctx: Ctx, command?: ApprovalCommand): Promise<ApprovalDecision> => {
     step.status = 'awaiting-approval'
     step.gate = which
+    step.pendingCommand = command
     pendingGates++
     run.status = 'awaiting-approval'
     let decision: ApprovalDecision
@@ -276,10 +296,37 @@ export async function executeRun(options: ExecuteOptions): Promise<Run> {
         if (onAbort) ctx.signal.removeEventListener('abort', onAbort)
       }
     } finally {
+      step.pendingCommand = undefined
       if (--pendingGates === 0) run.status = 'running'
     }
     step.status = 'running'
     step.gate = undefined
+    return decision
+  }
+
+  /**
+   * A CLI provider asked whether it may run something during a model step (ADR-0034). The step waits, the user answers,
+   * and the answer goes back to the tool: a refusal is told to the model and the step carries on, it does not stop the run.
+   */
+  const commandGate = async (step: StepRun, ask: PermissionAsk, ctx: Ctx): Promise<PermissionAnswer> => {
+    const command: ApprovalCommand = { tool: ask.tool, text: ask.text }
+    const decision = await awaitDecision(step, 'command', ctx, command)
+    if (decision.action === 'approve') {
+      await emit({ type: 'approval.resolved', path: step.path, action: 'approve', edited: false, command })
+      return { allow: true }
+    }
+    await emit({ type: 'approval.resolved', path: step.path, action: 'reject', edited: false, reason: decision.reason, command })
+    return { allow: false, ...(decision.reason ? { reason: decision.reason } : {}) }
+  }
+
+  /** Wait for a human at a step's before or after gate. A rejection ends the step (or retries it, for an after gate). */
+  const gate = async (
+    step: StepRun,
+    which: 'before' | 'after',
+    ctx: Ctx,
+    retriesSoFar = 0
+  ): Promise<{ retry: false; decision: Extract<ApprovalDecision, { action: 'approve' }> } | { retry: true; reason: string }> => {
+    const decision = await awaitDecision(step, which, ctx)
 
     if (decision.action === 'approve') {
       await emit({
@@ -350,6 +397,9 @@ export async function executeRun(options: ExecuteOptions): Promise<Run> {
     checkAbort(ctx)
     checkBudget()
     const isCommand = step.kind === 'command'
+    const isPr = step.kind === 'pull-request'
+    // A pull-request step either renders its text from templates or has a model write it (ADR-0033).
+    const usesModel = !isCommand && (!isPr || step.pullRequest?.writer === 'model')
     const stepRun: StepRun = {
       path,
       stepId: step.id,
@@ -363,7 +413,7 @@ export async function executeRun(options: ExecuteOptions): Promise<Run> {
     upsert(stepRun)
 
     try {
-      const mentions = (name: string) => new RegExp(`\\{\\{\\s*${name}\\s*\\}\\}`).test(`${step.prompt}\n${step.system}`)
+      const mentions = (name: string) => mentionsText(`${step.prompt}\n${step.system}`, name)
       const mentionsFeedback = mentions('feedback') || mentions('rejected')
       let retries = 0
       let review: { feedback: string; rejected: string } | undefined
@@ -375,6 +425,7 @@ export async function executeRun(options: ExecuteOptions): Promise<Run> {
         stepRun.command = command
         stepRun.prompt = command
       }
+      if (isPr && !host.pullRequests) throw new Stop('failed', 'This build cannot open pull requests.')
 
       /** Render prompt + system for the current attempt (files/memory/diff are computed lazily and cached). */
       const render = async (): Promise<string> => {
@@ -398,7 +449,7 @@ export async function executeRun(options: ExecuteOptions): Promise<Run> {
       // Skills: model steps only. Resolved once per step (so a skill changing on disk mid-step cannot swap content),
       // and their text is appended to the system prompt AFTER template rendering, so it is never re-expanded.
       let skills: ResolvedSkill[] = []
-      if (!isCommand) {
+      if (usesModel) {
         const names = step.skills ?? factory.skills ?? []
         if (names.length > 0) {
           if (!host.resolveSkills) throw new Stop('failed', 'This build cannot load skills.')
@@ -416,10 +467,10 @@ export async function executeRun(options: ExecuteOptions): Promise<Run> {
       }
 
       let system = ''
-      if (!isCommand) system = withSkills(await render())
+      if (usesModel) system = withSkills(await render())
 
       let resolved: ResolvedProvider | undefined
-      if (!isCommand) {
+      if (usesModel) {
         try {
           resolved = await host.resolveProvider(
             {
@@ -453,16 +504,18 @@ export async function executeRun(options: ExecuteOptions): Promise<Run> {
         checkAbort(ctx)
         if (retries > 0) {
           checkBudget()
-          system = isCommand ? '' : withSkills(await render())
+          system = usesModel ? withSkills(await render()) : ''
           stepRun.output = ''
           stepRun.error = undefined
           await emit({ type: 'step.started', step: { ...stepRun } }) // lets viewers reset the streamed text
         }
 
         if (isCommand) await produceCommand(step, stepRun, command as string, ctx)
+        else if (isPr) await producePullRequest(step, stepRun, usesModel ? (resolved as ResolvedProvider) : undefined, system, previous, iteration, ctx)
         else await produceText(stepRun, resolved as ResolvedProvider, system, ctx)
 
-        if (step.gate === 'after') {
+        // A pull request is always shown before anything is written, whatever the step's gate or the factory's trust say.
+        if (isPr || step.gate === 'after') {
           const verdict = await gate(stepRun, 'after', ctx, retries)
           if (verdict.retry) {
             retries++
@@ -470,10 +523,12 @@ export async function executeRun(options: ExecuteOptions): Promise<Run> {
             review = { feedback: verdict.reason, rejected: stepRun.output }
             continue
           }
-          if (verdict.decision.editedOutput !== undefined) stepRun.output = verdict.decision.editedOutput
+          // What gets written is the plan core worked out, never text sent back with the approval.
+          if (!isPr && verdict.decision.editedOutput !== undefined) stepRun.output = verdict.decision.editedOutput
         }
         break
       }
+      if (isPr) await openPullRequest(stepRun, ctx)
 
       stepRun.status = 'succeeded'
       stepRun.finishedAt = Date.now()
@@ -508,10 +563,18 @@ export async function executeRun(options: ExecuteOptions): Promise<Run> {
     const maxOutput = options.maxOutputChars ?? MAX_STEP_OUTPUT_CHARS
     let attempt = 0
     let usage: Usage = ZERO
-    // Edits only where a person can see them happen: never on scheduled or CI-started runs (ADR-0031, ADR-0022).
+    // Edits and commands only where a person can see them happen: never on scheduled or CI-started runs, unless the
+    // factory opted in (ADR-0031, ADR-0022, ADR-0034).
     const projectPath = factory.context.projectPath
-    const allowEdits = !!projectPath && options.run.trigger !== 'schedule' && options.run.trigger !== 'ci'
+    const { allowEdits, commandAccess } = resolveRunAccess({
+      factory,
+      providerAccess: resolved.commandAccess,
+      supported: resolved.supportsCommandAccess === true,
+      trigger: options.run.trigger,
+      hasProject: !!projectPath
+    })
     if (allowEdits && resolved.canEditProject) stepRun.cliEdits = true
+    if (allowEdits && resolved.canEditProject && commandAccess) stepRun.cliCommands = commandAccess.level === 'all' ? 'all' : 'allowed'
     for (;;) {
       checkAbort(ctx)
       stepRun.output = ''
@@ -524,6 +587,7 @@ export async function executeRun(options: ExecuteOptions): Promise<Run> {
           model: resolved.model,
           cwd: projectPath,
           allowEdits,
+          ...(commandAccess ? { commandAccess, onPermission: (ask: PermissionAsk) => commandGate(stepRun, ask, ctx) } : {}),
           signal: ctx.signal
         })) {
           if (chunk.type === 'text') {
@@ -555,6 +619,72 @@ export async function executeRun(options: ExecuteOptions): Promise<Run> {
     const priced: Usage = cost === undefined ? usage : { ...usage, costUsd: cost }
     stepRun.usage = addUsage(stepRun.usage ?? ZERO, priced)
     run.usage = addUsage(run.usage, priced)
+  }
+
+  /**
+   * A pull-request step, up to the approval: the text (rendered from templates, or written by the model), then the plan
+   * core works out from it. The output is what the user is asked to approve; nothing has been written yet.
+   */
+  const producePullRequest = async (
+    step: Step, stepRun: StepRun, resolved: ResolvedProvider | undefined, system: string, previous: string, iteration: number | undefined, ctx: Ctx
+  ): Promise<void> => {
+    let title: string
+    let body: string
+    if (resolved) {
+      await produceText(stepRun, resolved, system, ctx)
+      ;({ title, body } = splitTitleAndBody(stepRun.output))
+    } else {
+      const titleTemplate = step.pullRequest?.title?.trim() ?? ''
+      const bodyTemplate = step.pullRequest?.body ?? '{{previous}}'
+      const scan = `${titleTemplate}\n${bodyTemplate}`
+      const vars: Record<string, string> = {
+        input: run.input,
+        files: mentionsText(scan, 'files') ? await filesBlock() : '',
+        memory: mentionsText(scan, 'memory') ? await memoryBlock() : '',
+        diff: mentionsText(scan, 'diff') ? await diffBlock() : '',
+        item: mentionsText(scan, 'item') ? await itemBlock() : '',
+        previous,
+        iteration: String(iteration ?? 1),
+        feedback: '',
+        rejected: ''
+      }
+      for (const [id, text] of outputs) vars[`steps.${id}.output`] = text
+      title = titleTemplate ? renderTemplate(titleTemplate, vars).text : (run.origin?.title ?? factory.name)
+      body = renderTemplate(bodyTemplate, vars).text
+      stepRun.prompt = `${title}\n\n${body}`
+    }
+    let plan: PullRequestPlan
+    try {
+      plan = await (host.pullRequests as NonNullable<EngineHost['pullRequests']>).prepare({ run, step, title, body })
+    } catch (error) {
+      if (ctx.signal.aborted || isAbort(error)) throw cancelStop(ctx)
+      throw new Stop('failed', errorMessage(error))
+    }
+    stepRun.pullRequest = { plan }
+    const shown = `${plan.title}\n\n${plan.body}`
+    if (!resolved) await emit({ type: 'step.delta', path: stepRun.path, text: shown })
+    stepRun.output = shown
+  }
+
+  /** After the approval: commit, push and open the pull request exactly as planned, recording each part. */
+  const openPullRequest = async (stepRun: StepRun, ctx: Ctx): Promise<void> => {
+    const plan = stepRun.pullRequest?.plan
+    if (!plan) throw new Stop('failed', 'The pull request was approved without a plan.')
+    let outcome: PullRequestOutcome
+    try {
+      outcome = await (host.pullRequests as NonNullable<EngineHost['pullRequests']>).open({ run, plan, signal: ctx.signal })
+    } catch (error) {
+      if (ctx.signal.aborted || isAbort(error)) throw cancelStop(ctx)
+      throw new Stop('failed', errorMessage(error))
+    }
+    stepRun.pullRequest = { plan, result: outcome.result }
+    if (outcome.commit) await emit({ type: 'git.committed', ...outcome.commit })
+    await emit({ type: 'git.pushed', ...outcome.push })
+    await emit({
+      type: 'pr.opened', repo: plan.repo, number: outcome.result.number, url: outcome.result.url,
+      head: plan.head, base: plan.base, draft: plan.draft, existing: outcome.result.existing, path: stepRun.path
+    })
+    stepRun.output = outcome.result.url
   }
 
   /** One shell command in the project folder. Output is `<captured output>\nexit code: N`. */
@@ -661,6 +791,10 @@ export async function executeRun(options: ExecuteOptions): Promise<Run> {
           const childPath = `${path}/${child.id}`
           if (child.kind === 'loop' || child.kind === 'parallel') {
             await skip(child, childPath, iteration, 'Loops and parallel groups cannot be nested inside a parallel step.')
+            return
+          }
+          if (child.kind === 'pull-request') {
+            await skip(child, childPath, iteration, 'A pull request changes the repository, so it cannot run next to other steps in a parallel group.')
             return
           }
           checkAbort(childCtx)

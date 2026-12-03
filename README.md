@@ -62,7 +62,7 @@ flowchart LR
 | 🧪 **Tests in the loop** | Command steps run your tests, so *generate → test → fix* works end to end. |
 | 🛂 **Stay in control** | Approve prompts or outputs, approve commands, confirm every file write. |
 | 💰 **Budgets** | Tokens and cost per step and run, per-run caps and daily limits. |
-| 🌿 **Git-aware** | Branch status, real diffs, commit applied files, pull from a remote. |
+| 🌿 **Git-aware** | Branch status, real diffs, commit applied files, pull from a remote, open a pull request from a run. |
 | 📬 **GitHub & Notion** *(opt-in)* | Work inbox, start runs from issues or PRs, follow CI, send results back after a preview. |
 | 🧠 **Any model per step** | Strong model to plan, fast model for docs. Claude, Codex, Gemini, OpenAI, Ollama, LM Studio… |
 | 📜 **Full history** | Prompts, outputs, cost and an audit log for every run. Search, re-run, export. |
@@ -97,7 +97,7 @@ The AppImage needs FUSE 2, which recent Ubuntu releases do not ship. Pick one:
 | Provider | Setup |
 | --- | --- |
 | **Claude API** | Paste your Anthropic API key → **Test connection** |
-| **Claude CLI** | Install `claude` and log in once in a terminal. That's it. |
+| **Claude CLI** | Install `claude` and log in once in a terminal. That's it. ([What it may edit and run](docs/guides.md#claude-cli-edits-and-commands)) |
 | **OpenAI / local model** | **Add provider**, set the base URL and model (no key for local servers) |
 
 More (Codex CLI, Gemini CLI, custom API or CLI) are under **Add provider**.
@@ -124,6 +124,8 @@ Stage cards across the top show each step: done, running or waiting for you. Cli
 | **Loop** | Steps repeated until a stop phrase appears or a max count is hit (e.g. review ↔ refine). |
 | **Parallel group** | Steps that run at the same time; outputs are merged. |
 | **Command step** | Runs a shell command in the project instead of calling a model. |
+| **Pull request step** | Commits the run's changes, pushes the branch and opens a pull request. Always asks first. |
+| **Workspace** | Where a run works: the project folder, a new branch, or a new git worktree. |
 | **Condition** | Skip a step unless an earlier output contains (or matches) some text. |
 | **Model strategy** | Which model each kind of step uses (plan, generate, review…). |
 | **Run** | One execution, saved with prompts, outputs, cost and audit log. |
@@ -155,6 +157,8 @@ Stage cards across the top show each step: done, running or waiting for you. Cli
 | [Models per step](docs/guides.md#pick-a-model-for-each-step) | Use a strong model to plan and a fast one for docs |
 | [Command steps](docs/guides.md#command-steps-and-trust) | Run tests and scripts safely |
 | [Apply files](docs/guides.md#apply-proposed-files) | Write model output into your project |
+| [Claude CLI](docs/guides.md#claude-cli-edits-and-commands) | Let the CLI edit files and run commands |
+| [Open a pull request](docs/guides.md#open-a-pull-request-from-a-factory) | Commit, push and open a PR at the end of a run |
 | [Project context](docs/guides.md#project-context) | Control which files the model sees |
 | [Templates](docs/guides.md#templates) | Start fast and save your own |
 | [Skills](docs/guides.md#skills) | Add expert instructions to a step |

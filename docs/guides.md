@@ -7,6 +7,8 @@ Short, task-focused guides. New here? Start with the [Quick start](../README.md#
 * [Pick a model for each step](#pick-a-model-for-each-step)
 * [Command steps and trust](#command-steps-and-trust)
 * [Apply proposed files](#apply-proposed-files)
+* [Claude CLI: edits and commands](#claude-cli-edits-and-commands)
+* [Open a pull request from a factory](#open-a-pull-request-from-a-factory)
 * [Project context](#project-context)
 * [Templates](#templates)
 * [Skills](#skills)
@@ -76,10 +78,86 @@ Imported factories always start untrusted, with their schedule off.
 
 What is written always comes from the stored run, never from what the screen sends back.
 
-> [!NOTE]
-> **Claude CLI** can edit files directly on runs you start yourself in a factory with a project folder (the run shows
-> **Edits files**; review the changes in the Git panel). Scheduled and CI runs only propose files. To keep it
-> read-only, empty **Arguments that allow editing** in the provider's settings.
+The Claude CLI can also edit files itself: see [Claude CLI: edits and commands](#claude-cli-edits-and-commands).
+
+---
+
+## Claude CLI: edits and commands
+
+### Editing files
+
+On runs **you start yourself**, in a factory with a project folder, the Claude CLI edits files directly. The run shows
+**Edits files**; review the changes in the Git panel.
+
+* Scheduled and CI runs only **propose** files.
+* To keep it read-only, empty **Arguments that allow editing** in the provider's settings.
+
+### Running commands
+
+By default it **may not run shell commands** (your tests, `pnpm`, `sed`…).
+
+| Setting | Where | Options |
+| --- | --- | --- |
+| **Command access** | Provider settings | *None* (default), **Allowed commands** (a list you edit, with suggestions from the project) or **Everything** |
+| Factory override | Design tab → **Safety and budget** | Same options, for this factory only |
+| **Always ask first** | Provider settings | Commands that always pause for your Allow or Deny, at every level (`git push`, `rm -rf`, `sudo`…). Edit freely. |
+
+> [!WARNING]
+> **Also on CI and scheduled runs** lets those runs use command access too. Turn it on only if you trust everyone who
+> can open a pull request: those runs read text other people write.
+
+Details: [ADR-0034](adr/0034-cli-command-access.md).
+
+---
+
+## Open a pull request from a factory
+
+End a factory with a **Pull request** step (*Add step → Pull request*).
+
+### What happens
+
+1. The run reaches the step and works out what it would do.
+2. It **always asks you first**, even when the factory trusts commands. You see the repository, the branch, the files
+   to commit, the title and the description.
+3. **Approve:** it commits exactly those files, pushes the branch and opens the pull request (a draft by default).
+   **Reject:** nothing is written.
+
+* If a file changes between your approval and the commit, it stops.
+* If the branch already has an open pull request, it pushes to it instead of opening a second one.
+
+### Who writes the title and description
+
+| Option | How |
+| --- | --- |
+| **Templates** | You write the title. The description defaults to the previous step's output; `{{steps.<id>.output}}` works, so a command step can supply it. |
+| **A model** | The step's prompt writes it; the first line is the title. A **skill** on the step can bring its own format. |
+
+To pick one by situation, add the step twice with a **Condition** on each.
+
+### Where the run works
+
+Set it in *Context → Where a run works*:
+
+| Workspace | What it means |
+| --- | --- |
+| **Project folder** (default) | Works in your checkout as it is. |
+| **New branch** | Creates a branch in the project folder first. |
+| **New worktree** | Creates a branch in its own folder, so your checkout is never touched. |
+
+* The branch name comes from a pattern: `{factory}`, `{item}`, `{date}`, `{run}`.
+* If a skill or command step already makes its own branch or worktree, keep *Project folder* and give the pull request
+  step that branch (*Push this branch instead*).
+
+### What it needs
+
+* A project folder that is a git repository with a GitHub remote.
+* The [GitHub integration](#github-and-notion) switched on, with **Pull requests: write**.
+* Pushing uses your own git credentials and hooks.
+
+Limits: forks are not supported, and worktrees are not removed for you (delete the folder, then run
+`git worktree prune`).
+
+Details: [ADR-0033](adr/0033-opening-a-pull-request-from-a-run.md).
 
 ---
 
@@ -277,7 +355,7 @@ Only the marked section changes. If someone edits the description after your pre
 | --- | --- |
 | **Checks: read** | Check runs and statuses |
 | **Actions: read** | Logs of failed jobs |
-| **Pull requests: write** | Comments and the description |
+| **Pull requests: write** | Comments, the description and the [Pull request step](#open-a-pull-request-from-a-factory) |
 
 Pushing needs none: it uses your own git credentials.
 
