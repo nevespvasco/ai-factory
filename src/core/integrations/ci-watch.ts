@@ -32,10 +32,15 @@ export interface CiWatcherDeps {
   /** Integration on and the feature switched on in Settings. When false a pass does nothing, not even a network call. */
   enabled(): Promise<boolean>
   list(): Promise<CiWatch[]>
-  save(watch: CiWatch): Promise<void>
+  create(watch: CiWatch): Promise<void>
+  /** Applies `patch` to the stored watch atomically and returns it; undefined (and no write) when it was removed meanwhile. */
+  update(ref: PrRef, patch: Partial<CiWatch>): Promise<CiWatch | undefined>
   remove(ref: PrRef): Promise<void>
-  /** One conditional GET of the PR and its checks. Pass the previous `etag`; answer `notModified` for HTTP 304. */
-  fetchStatus(ref: PrRef, etag?: string): Promise<StatusFetch>
+  /**
+   * One conditional GET of the PR and its checks. `previous` is the last answer (its ETag and status), so a fetcher can
+   * answer `notModified` for HTTP 304, or rebuild a status from cached fields when only part of it changed.
+   */
+  fetchStatus(ref: PrRef, previous?: { etag?: string; status?: PrStatus }): Promise<StatusFetch>
   /** Called when a pull request is red, settled, and this commit has not been handled yet. */
   onRed?(watch: CiWatch, status: PrStatus): Promise<RedOutcome | void>
   /** A fresh status arrived (for the UI to refresh). */
@@ -105,17 +110,15 @@ export class CiWatcher {
     if (existing) return this.view(existing)
     if (watches.length >= MAX_WATCHES) throw new AppError(`You are already following ${MAX_WATCHES} pull requests. Stop following one first.`, 'invalid')
     const watch: CiWatch = { ref, autoFix: false, maxAttempts: 2, fixedShas: [], addedAt: this.now(), ...options }
-    await this.deps.save(watch)
+    await this.deps.create(watch)
     await this.pollOne(watch)
     return this.view((await this.deps.list()).find((w) => prKey(w.ref) === prKey(ref)) ?? watch)
   }
 
   async update(rawRef: PrRef, patch: Partial<Pick<CiWatch, 'autoFix' | 'factoryId' | 'maxAttempts' | 'describedAtSha'>>): Promise<CiWatchView> {
     const ref = PrRefSchema.parse(rawRef)
-    const watch = (await this.deps.list()).find((w) => prKey(w.ref) === prKey(ref))
-    if (!watch) throw new AppError('You are not following that pull request.', 'not-found')
-    const next: CiWatch = { ...watch, ...patch }
-    await this.deps.save(next)
+    const next = await this.deps.update(ref, patch)
+    if (!next) throw new AppError('You are not following that pull request.', 'not-found')
     return this.view(next)
   }
 
@@ -181,7 +184,7 @@ export class CiWatcher {
 
     let result: StatusFetch
     try {
-      result = await this.deps.fetchStatus(watch.ref, state.etag)
+      result = await this.deps.fetchStatus(watch.ref, { ...(state.etag ? { etag: state.etag } : {}), ...(state.status ? { status: state.status } : {}) })
     } catch (error) {
       state.failures += 1
       state.error = errorMessage(error)
@@ -221,7 +224,7 @@ export class CiWatcher {
       return
     }
 
-    let next: CiWatch = { ...watch, lastSha: status.headSha, lastCi: status.ci }
+    let patch: Partial<CiWatch> = { lastSha: status.headSha, lastCi: status.ci }
     const fresh = watch.lastSha !== status.headSha || watch.lastCi !== status.ci
     if (isSettledRed(status) && fresh) {
       let outcome: RedOutcome | void
@@ -236,12 +239,13 @@ export class CiWatcher {
         this.deps.onChange?.(this.view(watch))
         return
       }
-      if (outcome) next = { ...next, ...outcome }
+      if (outcome) patch = { ...patch, ...outcome }
     } else if (status.ci === 'failure' && !isSettledRed(status)) {
       // Still running: report it, but handle it once every log is final.
-      next = { ...next, lastCi: watch.lastCi, lastSha: watch.lastSha }
+      patch = {}
     }
-    if (JSON.stringify(next) !== JSON.stringify(watch)) await this.deps.save(next)
-    this.deps.onChange?.(this.view(next))
+    const changed = Object.entries(patch).some(([k, v]) => JSON.stringify((watch as unknown as Record<string, unknown>)[k]) !== JSON.stringify(v))
+    const saved = changed ? await this.deps.update(watch.ref, patch) : watch
+    this.deps.onChange?.(this.view(saved ?? watch))
   }
 }

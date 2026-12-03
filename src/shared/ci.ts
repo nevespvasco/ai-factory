@@ -6,6 +6,9 @@
  */
 import { z } from 'zod'
 
+// Same setting as `domain.ts` (the renderer's CSP forbids eval); repeated because imports run before the module body.
+z.config({ jitless: true })
+
 /** `owner/name`. No dots in the owner and no `.` or `..` as the name, so it can never form a path that escapes `/repos/…`. */
 export const REPO_PATTERN = /^[A-Za-z0-9_-]{1,100}\/(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}$/
 
@@ -91,6 +94,17 @@ export const isSettledRed = (status: Pick<PrStatus, 'ci' | 'checks'>): boolean =
 /** True when the PR has an AI section written for an older commit than the head. */
 export const isStaleDescription = (status: Pick<PrStatus, 'hasAiSection' | 'descriptionSha' | 'headSha'>, storedSha?: string): boolean =>
   status.hasAiSection && (status.descriptionSha ?? storedSha) !== status.headSha
+
+/** Settings → Integrations → GitHub → "Pull request checks". Every switch is off by default. */
+export const CiSettingsSchema = z.object({
+  /** Follow the pull requests the user chose, polling GitHub while the app is open. */
+  watch: z.boolean().default(false),
+  /** Allow a watched pull request to start a fix run when its checks fail (still needs the per-watch switch). */
+  autoFix: z.boolean().default(false),
+  /** The factory that fixes failing checks; made from the "Fix failing CI" template. */
+  factoryId: z.string().max(100).optional()
+})
+export type CiSettings = z.infer<typeof CiSettingsSchema>
 
 export const CI_FIX_MAX_ATTEMPTS = 5
 

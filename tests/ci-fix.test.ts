@@ -159,7 +159,12 @@ describe('createCiFix', () => {
     const deps: CiWatcherDeps = {
       enabled: async () => true,
       list: async () => [...store.values()],
-      save: async (w) => void store.set('k', structuredClone(w)),
+      create: async (w) => void store.set('k', structuredClone(w)),
+      update: async (_r, patch) => {
+        const next = { ...(store.get('k') as CiWatch), ...patch }
+        store.set('k', structuredClone(next))
+        return next
+      },
       remove: async () => void store.clear(),
       fetchStatus: async () => ({ notModified: false, status: queue.shift() as PrStatus }),
       onRed: h.fix.onRed,

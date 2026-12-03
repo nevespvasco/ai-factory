@@ -31,10 +31,17 @@ function setup(options: { enabled?: boolean; watches?: CiWatch[] } = {}) {
   const deps: CiWatcherDeps = {
     enabled: async () => state.enabled,
     list: async () => [...store.values()],
-    save: async (w) => void store.set(key(w.ref), structuredClone(w)),
+    create: async (w) => void store.set(key(w.ref), structuredClone(w)),
+    update: async (r, patch) => {
+      const cur = store.get(key(r))
+      if (!cur) return undefined
+      const next = { ...cur, ...patch }
+      store.set(key(r), structuredClone(next))
+      return next
+    },
     remove: async (r) => void store.delete(key(r)),
-    fetchStatus: async (ref, etag) => {
-      fetches.push({ ref, ...(etag ? { etag } : {}) })
+    fetchStatus: async (ref, previous) => {
+      fetches.push({ ref, ...(previous?.etag ? { etag: previous.etag } : {}) })
       const step = script.next.shift()
       if (!step) throw new Error('unexpected fetch')
       return step()
