@@ -100,10 +100,18 @@ async function setup(options: SetupOptions = {}) {
       await new Promise((r) => setTimeout(r, 5))
     }
   }
+  /** Waits for the plan to be shown again after a retry: a fixed pause is too short on a slow machine. */
+  const secondApproval = async (runId: string): Promise<void> => {
+    const deadline = Date.now() + 8000
+    while (eventsOf(runId).filter((e) => e.type === 'approval.requested' && e.path === 'pr').length < 2) {
+      if (Date.now() > deadline) throw new Error('timed out waiting for the second approval')
+      await new Promise((r) => setTimeout(r, 5))
+    }
+  }
   const posts = () => gh.requests.filter((r) => r.method === 'POST' && r.path === '/repos/acme/api/pulls')
   const start = async (extra: { origin?: { source: 'github'; repo: string; number: number; kind: 'issue' | 'pr' } } = {}) =>
     (await h.api.runs.start({ factoryId: factory.id, input: 'build the feature', ...extra })).runId
-  return { root, bare, work, gh, model, h, factory, eventsOf, approval, posts, start }
+  return { root, bare, work, gh, model, h, factory, eventsOf, approval, secondApproval, posts, start }
 }
 
 const finishedRun = async (t: Awaited<ReturnType<typeof setup>>, runId: string) => {
@@ -217,7 +225,7 @@ describe.skipIf(!hasGit)('the pull-request step', () => {
     const runId = await t.start()
     await t.approval(runId)
     await t.h.api.runs.resolveApproval(runId, 'pr', { action: 'reject', reason: 'shorter', retry: true })
-    await new Promise((r) => setTimeout(r, 50))
+    await t.secondApproval(runId)
     await t.h.api.runs.resolveApproval(runId, 'pr', { action: 'approve' })
     expect((await finishedRun(t, runId)).status).toBe('succeeded')
     expect(JSON.parse(t.posts()[0]!.body).title).toBe('Second title')

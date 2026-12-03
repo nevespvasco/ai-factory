@@ -4,10 +4,12 @@ import { createServer } from 'node:http'
 import { existsSync } from 'node:fs'
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { _electron as electron } from 'playwright-core'
 
+// The git binary, found once on PATH, so the helpers below run a file path rather than a command name.
+const gitBin = (process.env.PATH ?? '').split(delimiter).map((dir) => join(dir, 'git')).find((file) => existsSync(file)) ?? 'git'
 const shots = process.env.E2E_SHOTS
 const log = (m) => console.log(`• ${m}`)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -47,7 +49,7 @@ await writeFile(join(project, 'src/index.ts'), 'export const x = 1\n')
 const prRoot = await mkdtemp(join(tmpdir(), 'aif-e2e-pr-'))
 const prBare = join(prRoot, 'acme', 'api.git')
 await mkdir(prBare, { recursive: true })
-execFileSync('git', ['init', '-q', '--bare', '-b', 'main'], { cwd: prBare })
+execFileSync(gitBin, ['init', '-q', '--bare', '-b', 'main'], { cwd: prBare })
 await mkdir(join(prRoot, 'bin'))
 const fakeSsh = join(prRoot, 'bin', 'ssh')
 await writeFile(fakeSsh, `#!/bin/sh\nfor last; do :; done\nexec sh -c "$(printf '%s' "$last" | sed "s#'/acme/api.git'#'${prBare}'#")"\n`, { mode: 0o755 })
@@ -641,7 +643,7 @@ try {
     let body = ''
     req.on('data', (c) => (body += c))
     req.on('end', () => {
-      const url = new URL(req.url, 'http://x')
+      const url = new URL(req.url, 'https://x')
       if (req.headers.authorization !== `Bearer ${PR_TOKEN}`) return send(res, 401, { message: 'Bad credentials' })
       if (url.pathname === '/repos/acme/api') return send(res, 200, { default_branch: 'main' })
       if (url.pathname === '/repos/acme/api/pulls' && req.method === 'GET') return send(res, 200, [])
@@ -655,7 +657,7 @@ try {
   await new Promise((r) => prGithub.listen(0, '127.0.0.1', r))
   try {
     const prProject = await mkdtemp(join(tmpdir(), 'aif-e2e-prproj-'))
-    const pg = (...a) => execFileSync('git', a, { cwd: prProject, stdio: 'pipe' }).toString().trim()
+    const pg = (...a) => execFileSync(gitBin, a, { cwd: prProject, stdio: 'pipe' }).toString().trim()
     pg('init', '-q', '-b', 'main')
     pg('config', 'user.email', 'e2e@example.test')
     pg('config', 'user.name', 'E2E')
@@ -717,7 +719,7 @@ try {
     if (JSON.stringify(seen) !== JSON.stringify(wanted)) throw new Error(`events: ${seen}`)
     if (prPosts.length !== 1 || prPosts[0].head !== plan.head || prPosts[0].base !== 'main' || prPosts[0].title !== 'Add a greeting' || prPosts[0].draft !== true || !prPosts[0].body.includes('Written by the e2e run.'))
       throw new Error(`the pull request that reached GitHub: ${JSON.stringify(prPosts)}`)
-    const pushed = execFileSync('git', ['ls-tree', '--name-only', plan.head], { cwd: prBare, stdio: 'pipe' }).toString()
+    const pushed = execFileSync(gitBin, ['ls-tree', '--name-only', plan.head], { cwd: prBare, stdio: 'pipe' }).toString()
     if (!pushed.includes('feature.txt')) throw new Error(`the branch on the remote: ${pushed}`)
     if (pg('rev-parse', '--abbrev-ref', 'HEAD') !== 'main' || pg('status', '--porcelain') !== '') throw new Error('the user checkout was touched')
     if (JSON.stringify([prDone, prEvents]).includes(PR_TOKEN)) throw new Error('the token reached the run')
