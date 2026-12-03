@@ -1,4 +1,4 @@
-# ADR-0019: Skills are untrusted instructions, trusted by content hash
+# ADR-0020: Skills are untrusted instructions, trusted by content hash
 
 * Status: Accepted
 * Date: 2026-12-03

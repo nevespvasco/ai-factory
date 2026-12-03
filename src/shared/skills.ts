@@ -3,7 +3,7 @@
  * inline into its system prompt. Browser-safe; imported by `domain.ts`, the API contract, the core and the UI.
  *
  * A skill is untrusted text: nothing in a skill folder is ever executed, and a skill is only used after its
- * exact content (a sha256 over everything that would be inlined) has been trusted. See ADR-0019.
+ * exact content (a sha256 over everything that would be inlined) has been trusted. See ADR-0020.
  */
 import { z } from 'zod'
 

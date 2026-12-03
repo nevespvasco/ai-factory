@@ -225,7 +225,7 @@ stops at `limit` hits; one hit per (run, input or step path), with a ~160 charac
 
 ### Skills
 
-[`src/core/skills/`](../src/core/skills) (decision: [ADR-0019](adr/0019-skills-untrusted-instructions.md)).
+[`src/core/skills/`](../src/core/skills) (decision: [ADR-0020](adr/0020-skills-untrusted-instructions.md)).
 `service.ts` discovers skills (project, user when allowed, imported), computes a content hash per skill from the files
 it would inline (`bundle.ts`: text references only, caps on size and count, read through the same path rules as
 `project-files.ts`), tracks trust by hash (`trust.ts`), and imports from GitHub (`github-import.ts`, over a small

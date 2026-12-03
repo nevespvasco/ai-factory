@@ -72,7 +72,7 @@ Persisted shapes change **additively** (optional fields or Zod defaults). Breaki
 * **Skills**: skill text is untrusted instructions. Never execute anything in a skill folder, never template-render skill
   text (append it after rendering), never load a skill whose content hash is not trusted without a gate, never read the
   user's own skills unless allowed, and keep imports pinned to a commit and untrusted
-  ([ADR-0019](docs/adr/0019-skills-untrusted-instructions.md)).
+  ([ADR-0020](docs/adr/0020-skills-untrusted-instructions.md)).
 * **Git**: `execFile` only (never a shell), `--` before paths, validated ref names, hardened flags
   ([ADR-0014](docs/adr/0014-git-via-execfile-hardened.md)).
 * **Electron**: contextIsolation, sandbox, strict CSP (no `eval`, hence Zod `jitless`), navigation and
@@ -96,7 +96,8 @@ Persisted shapes change **additively** (optional fields or Zod defaults). Breaki
 * Run events are the audit trail: `seq` is gap-free per run and persisted before it is published. Do not emit
   events around `RunManager.record`.
 * Renderer: zustand stores live behind `state/hot.ts` helpers so hot reload cannot duplicate them; every screen needs
-  loading, empty and error states, keyboard access and aria labels; colours come from `styles/tokens.css`.
+  loading, empty and error states, keyboard access and aria labels; colours, type sizes and spacing come from
+  `styles/tokens.css`, and the accent is only for what the user can act on ([ADR-0019](docs/adr/0019-renderer-visual-system.md)).
 * Tests use fake providers, local mock servers, fake CLIs and temp directories. Never call a real model, a real
   account or the network. Git tests use real temp repositories and skip if git is missing.
 * Commits are small and reference the issue (`feat(core): … (#32)`). Work is tracked in GitHub issues.

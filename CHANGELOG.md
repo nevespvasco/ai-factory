@@ -19,7 +19,7 @@ All notable changes to this project are documented here. The format follows
 - Skills: steps can inline a skill (a folder with `SKILL.md`, optional text references) into their system prompt.
   Discovery in `.factory/skills`, `.claude/skills` and `.agents/skills`, plus your own `~/.claude/skills` (off by default)
   and skills imported from GitHub, pinned to a commit. A skill is used only after you trust its exact content (sha256),
-  scripts are never read or run, and a `skill.used` audit event is recorded. See ADR-0019.
+  scripts are never read or run, and a `skill.used` audit event is recorded. See ADR-0020.
 - Settings → Skills, a skill picker on steps and factories, and "Use a security skill if one is available" on the Code
   review and Parallel review templates.
 

@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react'
 import type { Factory, FactoryTemplate, Step } from '@shared/domain'
 import { SKILL_SOURCE_LABEL, suggestSkills } from '@shared/skills'
 import { api } from '@/api'
-import { Badge } from '@/components/Badge'
 import { Button } from '@/components/Button'
 import { EmptyState, ErrorState } from '@/components/EmptyState'
 import { PageHeader } from '@/components/PageHeader'
@@ -99,7 +98,7 @@ function TemplateCard({ template }: { template: FactoryTemplate }) {
   return (
     <li className="card template-card">
       <h3 className="template-card__title">{template.name}</h3>
-      <p className="muted">{template.description}</p>
+      <p className="template-card__description">{template.description}</p>
       <ol className="template-card__outline">
         {template.outline.map((line) => <li key={line}>{line}</li>)}
       </ol>
@@ -113,9 +112,9 @@ function TemplateCard({ template }: { template: FactoryTemplate }) {
         </div>
       ) : null}
       <div className="template-card__footer">
-        <Badge icon="list">{pluralize(countLeafSteps(template.steps), 'step')}</Badge>
+        <span className="faint">{pluralize(countLeafSteps(template.steps), 'step')}</span>
         <span className="spacer" />
-        <Button variant="primary" size="sm" icon="plus" loading={busy} data-nav-item onClick={() => void use()} aria-label={`Use template ${template.name}`}>
+        <Button size="sm" loading={busy} data-nav-item onClick={() => void use()} aria-label={`Use template ${template.name}`}>
           Use template
         </Button>
       </div>
