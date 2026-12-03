@@ -1,0 +1,78 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import { IPC, type FactoryApi, type MenuCommand } from '@shared/api'
+import type { RunEvent } from '@shared/domain'
+
+type Envelope = { ok: true; value: unknown } | { ok: false; message: string }
+
+/** One IPC round trip. Failures become plain `Error`s carrying a user-presentable message. */
+async function call<T>(method: string, ...args: unknown[]): Promise<T> {
+  const result = (await ipcRenderer.invoke(IPC.invoke, method, args)) as Envelope
+  if (!result.ok) throw new Error(result.message)
+  return result.value as T
+}
+
+function subscribe<T>(channel: string, listener: (payload: T) => void): () => void {
+  const handler = (_event: Electron.IpcRendererEvent, payload: T) => listener(payload)
+  ipcRenderer.on(channel, handler)
+  return () => ipcRenderer.removeListener(channel, handler)
+}
+
+/** Explicitly typed against `FactoryApi`, so a missing or mistyped method fails the build. */
+const api: FactoryApi = {
+  app: { info: () => call('app.info') },
+  factories: {
+    list: () => call('factories.list'),
+    get: (id) => call('factories.get', id),
+    save: (factory) => call('factories.save', factory),
+    delete: (id) => call('factories.delete', id),
+    duplicate: (id) => call('factories.duplicate', id),
+    createFromTemplate: (templateId, name) => call('factories.createFromTemplate', templateId, name),
+    exportToFile: (id) => call('factories.exportToFile', id),
+    importFromFile: () => call('factories.importFromFile'),
+    importFromText: (json) => call('factories.importFromText', json),
+    exportToText: (id) => call('factories.exportToText', id)
+  },
+  templates: { list: () => call('templates.list') },
+  providers: {
+    list: () => call('providers.list'),
+    save: (provider) => call('providers.save', provider),
+    delete: (id) => call('providers.delete', id),
+    setSecret: (id, secret) => call('providers.setSecret', id, secret),
+    clearSecret: (id) => call('providers.clearSecret', id),
+    test: (id, model) => call('providers.test', id, model)
+  },
+  runs: {
+    start: (options) => call('runs.start', options),
+    cancel: (runId) => call('runs.cancel', runId),
+    resolveApproval: (runId, path, decision) => call('runs.resolveApproval', runId, path, decision),
+    list: (filter) => call('runs.list', filter),
+    get: (runId) => call('runs.get', runId),
+    events: (runId) => call('runs.events', runId),
+    delete: (runId) => call('runs.delete', runId),
+    active: () => call('runs.active'),
+    rerun: (runId) => call('runs.rerun', runId),
+    exportToFile: (runId) => call('runs.exportToFile', runId),
+    artifacts: (runId, path) => call('runs.artifacts', runId, path),
+    applyArtifact: (runId, artifact) => call('runs.applyArtifact', runId, artifact)
+  },
+  planner: { breakdown: (request) => call('planner.breakdown', request) },
+  memory: {
+    list: (scope) => call('memory.list', scope),
+    save: (entry) => call('memory.save', entry),
+    delete: (id) => call('memory.delete', id)
+  },
+  project: {
+    pickDirectory: () => call('project.pickDirectory'),
+    tree: (projectPath, depth) => call('project.tree', projectPath, depth),
+    previewContext: (projectPath, context) => call('project.previewContext', projectPath, context),
+    openInFileManager: (path) => call('project.openInFileManager', path)
+  },
+  settings: {
+    get: () => call('settings.get'),
+    set: (patch) => call('settings.set', patch)
+  },
+  onRunEvent: (listener) => subscribe<RunEvent>(IPC.runEvent, listener),
+  onMenuCommand: (listener) => subscribe<MenuCommand>(IPC.menu, listener)
+}
+
+contextBridge.exposeInMainWorld('factory', api)

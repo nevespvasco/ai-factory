@@ -1,0 +1,171 @@
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { BrowserWindow, Menu, app, dialog, ipcMain, safeStorage, session, shell, type WebContents } from 'electron'
+import { IPC } from '@shared/api'
+import type { RunEvent } from '@shared/domain'
+import { createAppServices, type AppServices, type Host } from '@core/app-services'
+import { errorMessage } from '@core/errors'
+import type { Cipher } from '@core/store/secrets'
+import { buildMenu } from './menu'
+import { loadWindowState, trackWindowState } from './window-state'
+
+const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
+const APP_NAME = 'AI Factory'
+app.setName(APP_NAME)
+
+// A second launch focuses the existing window instead of opening a competing data directory.
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+}
+
+let mainWindow: BrowserWindow | null = null
+let services: AppServices | null = null
+
+const cipher: Cipher = {
+  get backend() {
+    if (!safeStorage.isEncryptionAvailable()) return 'unavailable'
+    // On Linux without a keyring (no libsecret/kwallet) Electron silently falls back to a fixed key.
+    const selected = process.platform === 'linux' ? safeStorage.getSelectedStorageBackend?.() : undefined
+    return selected === 'basic_text' || selected === 'unknown' ? 'basic-text' : 'os-keychain'
+  },
+  encrypt: (plain) => safeStorage.encryptString(plain),
+  decrypt: (data) => safeStorage.decryptString(data)
+}
+
+function focusedWindow(): BrowserWindow | undefined {
+  return BrowserWindow.getFocusedWindow() ?? mainWindow ?? undefined
+}
+
+function createHost(): Host {
+  return {
+    dataDir: join(app.getPath('userData'), 'data'),
+    cipher,
+    appVersion: app.getVersion(),
+    platform: process.platform,
+    async chooseSavePath(defaultName) {
+      const win = focusedWindow()
+      const options = { defaultPath: join(app.getPath('documents'), defaultName), filters: [{ name: 'JSON', extensions: ['json'] }] }
+      const result = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
+      return result.canceled || !result.filePath ? null : result.filePath
+    },
+    async chooseOpenFile() {
+      const win = focusedWindow()
+      const options = { properties: ['openFile' as const], filters: [{ name: 'Workflow', extensions: ['json'] }] }
+      const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+      return result.canceled ? null : (result.filePaths[0] ?? null)
+    },
+    async chooseDirectory() {
+      const win = focusedWindow()
+      const options = { properties: ['openDirectory' as const, 'createDirectory' as const] }
+      const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+      return result.canceled ? null : (result.filePaths[0] ?? null)
+    },
+    async revealInFileManager(path) {
+      if ((await stat(path).catch(() => null)) === null) return
+      shell.showItemInFolder(path)
+    },
+    writeTextFile: (path, text) => writeFile(path, text, 'utf8'),
+    async readTextFile(path) {
+      const info = await stat(path)
+      if (info.size > 5 * 1024 * 1024) throw new Error('That file is too large to be a workflow export.')
+      return readFile(path, 'utf8')
+    },
+    publish(event: RunEvent) {
+      for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send(IPC.runEvent, event)
+    }
+  }
+}
+
+/** Only our own renderer may call the API. */
+function isTrustedSender(contents: WebContents, url: string | undefined): boolean {
+  if (!url) return false
+  if (isDev) return url.startsWith(process.env.ELECTRON_RENDERER_URL as string)
+  return url.startsWith('file://') && contents === mainWindow?.webContents
+}
+
+function registerIpc(api: AppServices): void {
+  ipcMain.handle(IPC.invoke, async (event, method: unknown, args: unknown) => {
+    try {
+      if (!isTrustedSender(event.sender, event.senderFrame?.url)) throw new Error('Untrusted sender.')
+      if (typeof method !== 'string' || !Array.isArray(args)) throw new Error('Malformed request.')
+      const [namespace, name] = method.split('.')
+      const group = namespace && Object.hasOwn(api, namespace) ? (api as unknown as Record<string, unknown>)[namespace] : undefined
+      if (typeof group !== 'object' || group === null || !name || !Object.hasOwn(group, name)) throw new Error(`Unknown method ${method}`)
+      const fn = (group as Record<string, unknown>)[name]
+      if (typeof fn !== 'function') throw new Error(`Unknown method ${method}`)
+      return { ok: true, value: await fn(...args) }
+    } catch (error) {
+      return { ok: false, message: errorMessage(error) }
+    }
+  })
+}
+
+async function createWindow(): Promise<void> {
+  const state = await loadWindowState(join(app.getPath('userData'), 'window-state.json'))
+  const win = new BrowserWindow({
+    ...state.bounds,
+    minWidth: 960,
+    minHeight: 640,
+    show: false,
+    title: APP_NAME,
+    backgroundColor: '#0e1013',
+    webPreferences: {
+      preload: join(import.meta.dirname, '../preload/index.cjs'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      webSecurity: true
+    }
+  })
+  mainWindow = win
+  trackWindowState(win, join(app.getPath('userData'), 'window-state.json'), state.maximized)
+  win.once('ready-to-show', () => win.show())
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null
+  })
+
+  if (isDev) await win.loadURL(process.env.ELECTRON_RENDERER_URL as string)
+  else await win.loadFile(join(import.meta.dirname, '../renderer/index.html'))
+}
+
+function hardenSession(): void {
+  // No permissions (camera, geolocation, notifications...) are ever needed by the renderer.
+  session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
+  app.on('web-contents-created', (_event, contents) => {
+    contents.on('will-navigate', (e, url) => {
+      const allowed = isDev ? url.startsWith(process.env.ELECTRON_RENDERER_URL as string) : url.startsWith('file://')
+      if (!allowed) e.preventDefault()
+    })
+    contents.setWindowOpenHandler(({ url }) => {
+      if (/^https:\/\//.test(url)) void shell.openExternal(url)
+      return { action: 'deny' }
+    })
+  })
+}
+
+app.on('second-instance', () => {
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.focus()
+  }
+})
+
+app.whenReady().then(async () => {
+  hardenSession()
+  const host = createHost()
+  await mkdir(host.dataDir, { recursive: true })
+  services = createAppServices(host)
+  await services.init()
+  registerIpc(services)
+  Menu.setApplicationMenu(buildMenu(APP_NAME, isDev, (command) => mainWindow?.webContents.send(IPC.menu, command)))
+  await createWindow()
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) void createWindow()
+  })
+})
+
+app.on('before-quit', () => services?.shutdown())
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit()
+})
