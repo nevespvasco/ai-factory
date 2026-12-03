@@ -60,10 +60,19 @@ Whatever prepares a device must not become a way around that.
   A kind with no driver fails with "not available in this build". Drivers that run tools use `execFile` (never a shell),
   with time limits, and honour the step's cancel signal.
 * **Discovery and setup.** `devices.list()` over the bridge reports each device and, when it is unavailable, why, in
-  words the user can act on. The setup checklist (doctor) gets a row per kind (only the browser row exists so far).
-* **Shipped so far: the browser driver.** Headless needs nothing. Headed uses the user's screen on macOS or when
-  `DISPLAY` / `WAYLAND_DISPLAY` is set, otherwise a virtual display through `xvfb-run`, and otherwise fails with what to
-  install. Android and iOS have their schema, keys and descriptions; their drivers follow this ADR when they land.
+  words the user can act on. The setup checklist (doctor) gets a row per kind (browser and Android so far; the Android
+  row is never a failure, since the emulator is optional).
+* **Shipped so far: the browser and Android drivers.**
+  * **Browser.** Headless needs nothing. Headed uses the user's screen on macOS or when `DISPLAY` / `WAYLAND_DISPLAY` is
+    set, otherwise a virtual display through `xvfb-run`, and otherwise fails with what to install.
+  * **Android.** The SDK is found through `ANDROID_HOME`, `ANDROID_SDK_ROOT`, Android Studio's default folder, then PATH;
+    AVDs come from `emulator -list-avds`. An AVD adb already sees running is used as it is (`bootedByForgeloop: false`).
+    Otherwise the emulator is started detached on the first free console port (`-no-window` when headless,
+    `-no-snapshot-load` for a cold boot) and polled until `sys.boot_completed` is `1`, within `bootTimeoutSec`. A crash
+    reports the emulator's last words; a timeout or a cancel shuts down what was started. The AVD name is checked again
+    before any process sees it. The command gets `ANDROID_SERIAL` (plus the SDK folders and `JAVA_HOME`), and release
+    stops only an emulator Forgeloop started (`adb emu kill`, then the process group).
+  * **iOS** has its schema, key and description; its driver follows this ADR when it lands.
 
 ## Consequences
 
@@ -80,8 +89,10 @@ Whatever prepares a device must not become a way around that.
 * iOS simulators need macOS. `targetAvailableOn` exists so the step editor can say so before a run rather than halfway
   through it; no screen uses it yet.
 * Tested in `tests/devices.test.ts` (schema, mutex, browser driver, manager, environment rules, command steps with a
-  target, the run manager's release) and by the e2e smoke test ("command step ran on a browser target"). Not yet on macOS,
-  and not yet against a real emulator or simulator.
+  target, the run manager's release), in `tests/android-driver.test.ts` (against a fake SDK whose `emulator` and `adb`
+  scripts share state: listing, booting on a free port, reuse, the window rules, unknown and unsafe names, a crash, the boot
+  time limit, cancel) and by the e2e smoke test ("command step ran on a browser target"). Not yet on macOS, and not yet
+  against a real emulator or simulator.
 
 ## Alternatives considered
 

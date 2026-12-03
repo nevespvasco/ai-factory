@@ -77,7 +77,7 @@ A command step can name a **device target**: the device its command runs against
 your command, and cleans up afterwards. The command text stays exactly what you wrote and approved.
 
 > [!NOTE]
-> **Early feature.** Only **browser** targets work today. Android emulator and iOS simulator targets are planned. There is
+> **Early feature.** **Browser** and **Android emulator** targets work today; iOS simulator targets are planned. There is
 > no editor for targets yet: add one to a workflow file (see below).
 
 ### Targets
@@ -85,7 +85,7 @@ your command, and cleans up afterwards. The command text stays exactly what you 
 | Target | Options | Notes |
 | --- | --- | --- |
 | `browser` | `browser`: `chromium` (default), `firefox` or `webkit` · `headless`: `true` (default) or `false` | Your project's own test runner starts the browser. |
-| `android` *(planned)* | `avd`: the emulator name (`emulator -list-avds`) · `headless` · `coldBoot` | Linux and macOS. |
+| `android` | `avd`: the emulator name (`emulator -list-avds`) · `headless`: `true` (default) or `false` · `coldBoot` | Linux and macOS. Needs the Android SDK emulator and `adb` (Android Studio); set `ANDROID_HOME` if the SDK is not in the default folder. An emulator that is already running is used as it is and left running. The command gets `ANDROID_SERIAL`. |
 | `ios` *(planned)* | `device`: a simulator name or UDID · `runtime` (optional) | macOS only. |
 
 Every target also takes:

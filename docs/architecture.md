@@ -230,10 +230,13 @@ the command text; a model step with a target fails the run.
   A `keep: 'run'` keyed lease is stored per run and handed back with `reused: true`. `RunManager` calls `releaseRun` before
   the final event on every outcome and records a `device.released` per device; `createAppServices` calls `releaseAll` on
   quit. A lease reports `shutDown: false` for a device that was already running; a release that throws is ignored.
-* **Drivers.** Only `createBrowserDriver` (`core/devices/browser.ts`) ships: it boots nothing, sets `FORGELOOP_BROWSER` /
+* **Drivers.** `createBrowserDriver` (`core/devices/browser.ts`) boots nothing, sets `FORGELOOP_BROWSER` /
   `FORGELOOP_HEADLESS`, and for a headed browser passes the display through or wraps the command in `xvfb-run`, else
-  fails with what to install. `devices.list()` reports each device with `available` and a `reason`. Android and iOS
-  drivers are not built yet: their kinds fail with "not available in this build".
+  fails with what to install. `createAndroidDriver` (`core/devices/android.ts`) finds the SDK (`findAndroidTools`), lists
+  AVDs, reuses one adb already sees running, or starts the emulator detached on a free console port and polls
+  `sys.boot_completed` within `bootTimeoutSec`; the lease carries `ANDROID_SERIAL` and the SDK folders, and release stops
+  only what it started. Tools run through `execFile`/`spawn`, never a shell. `devices.list()` reports each device with
+  `available` and a `reason`. The iOS driver is not built yet: that kind fails with "not available in this build".
 
 ## 6. Providers
 
