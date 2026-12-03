@@ -136,7 +136,17 @@ src/renderer  React UI
 ```
 
 Read [docs/architecture.md](docs/architecture.md) for the stack rationale, run lifecycle, provider resolution,
-credential handling, file-safety rules and extension points. Contributing notes: [CONTRIBUTING.md](CONTRIBUTING.md).
+credential handling, file-safety rules and extension points.
+
+| Doc | For |
+| --- | --- |
+| [CONTEXT.md](CONTEXT.md) | Glossary and product context |
+| [docs/adr](docs/adr/README.md) | Architecture decision records: why it is built this way |
+| [AGENTS.md](AGENTS.md) | Instructions for AI coding agents and quick contributor orientation |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Ground rules, workflow, how to add templates/providers/step kinds |
+| [SECURITY.md](SECURITY.md) | Threat model and how to report a vulnerability |
+| [docs/releasing.md](docs/releasing.md) | Cutting releases, macOS signing |
+| [CHANGELOG.md](CHANGELOG.md) | What changed |
 
 ## Data and privacy
 

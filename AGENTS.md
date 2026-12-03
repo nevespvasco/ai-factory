@@ -1,0 +1,104 @@
+# AGENTS.md
+
+Instructions for AI coding agents (and humans in a hurry) working in this repository. Read this first, then
+[CONTEXT.md](CONTEXT.md) for the vocabulary and [docs/architecture.md](docs/architecture.md) for the design.
+Decisions and their reasons are recorded in [docs/adr](docs/adr/README.md): check there before reversing one.
+
+## What this is
+
+AI Factory is a Linux + macOS desktop app (Electron, React 19, TypeScript) that orchestrates multi-step AI
+workflows ("factories") for developers: model calls, shell commands, human approval gates, loops, git, history.
+It is local-first: no server, no account, no telemetry.
+
+## Commands
+
+```bash
+npm install
+npm run check        # typecheck + unit/integration tests: run before every commit
+npm test             # vitest, no Electron needed
+npm run typecheck
+npm run dev          # Electron with hot reload
+npm run dev:ui       # renderer alone in a browser against an in-memory mock API (src/renderer/src/api/mock*.ts)
+npm run e2e          # builds, launches the real app in Electron, drives the real UI and engine (needs a display)
+npm run pack         # unpacked app, then E2E_EXECUTABLE=release/linux-unpacked/ai-factory node e2e/smoke.mjs
+npm run dist:linux   # AppImage + deb        npm run dist:mac   # dmg + zip (macOS only)
+```
+
+Definition of done for a change: `npm run check` is green; `npm run e2e` is green if you touched `src/main`,
+`src/preload`, `src/core/engine`, run flow or anything the UI reads from the bridge; new behaviour has tests;
+docs/ADRs updated if a decision changed.
+
+## Layout and dependency rules
+
+```
+src/shared    browser-safe: Zod domain model, the FactoryApi contract, template renderer, artifact parser
+src/core      pure Node, NO Electron: providers, engine, run manager, stores, exec, git, scheduler, services
+src/main      Electron: window, menu, dialogs, safeStorage cipher, IPC dispatcher
+src/preload   typed window.factory bridge (built as CommonJS: a sandboxed preload cannot be ESM)
+src/renderer  React UI; talks to the app ONLY through window.factory
+tests/        vitest (renderer-*.test.ts cover pure renderer logic)      e2e/  Electron smoke test
+```
+
+* `renderer → shared`; `main → core → shared`. `core` and `shared` must never import `electron` or the renderer.
+* Things only the host can do (dialogs, keychain, reveal-in-folder) enter core through the `Host` interface in
+  `src/core/app-services.ts`.
+* Path aliases: `@shared/*`, `@core/*`, `@/*` (renderer). There is deliberately no `baseUrl`.
+
+## Adding a capability: the order that keeps the compiler on your side
+
+1. **Contract**: types in `src/shared/domain.ts` (Zod schema first, derive the type), methods in `src/shared/api.ts`.
+2. **Core**: implement in `src/core/**` and expose it in `createAppServices` (`src/core/app-services.ts`).
+3. **Bridge**: add the call in `src/preload/index.ts`. It is typed against `FactoryApi`, so a miss fails the build.
+   `src/main/index.ts` dispatches generically over the service object; it normally needs no change.
+4. **UI**: renderer feature code, plus the **mock API** (`src/renderer/src/api/mock*.ts`) so `dev:ui` keeps working.
+5. **Tests** for each layer you touched, then an e2e assertion if it crosses the bridge.
+6. **Docs**: README (user-facing), `docs/architecture.md` (design), an ADR if you made or changed a decision.
+
+Persisted shapes change **additively** (optional fields or Zod defaults). Breaking a stored shape needs a
+`SCHEMA_VERSION` bump and a migration on load/import.
+
+## Security invariants (never weaken; add tests when you touch them)
+
+* **Secrets**: never in `ProviderConfig`, logs, events, exports or the renderer (it sees `hasSecret` only).
+  Stored per provider via `safeStorage` ([ADR-0005](docs/adr/0005-credentials-in-os-keychain.md)).
+* **Model output, imported files and UI input are hostile.** Treat any string from them as untrusted.
+* **Commands**: command steps run the literal text, never templated; they pause for approval unless the factory has
+  `trustCommands`; imports always reset `trustCommands` and `schedule.enabled`; the child gets an allow-listed
+  environment ([ADR-0010](docs/adr/0010-command-steps-approval-and-trust.md)).
+* **Files**: everything that touches the user's project goes through `core/artifacts.ts`,
+  `core/project-files.ts` or `core/context/project-context.ts` (relative-path check, realpath-inside-root,
+  no symlink following, size caps). Applying an artifact re-derives its content from the stored run and ignores
+  what the UI sends back ([ADR-0009](docs/adr/0009-artifact-application-safety.md)).
+* **Git**: `execFile` only (never a shell), `--` before paths, validated ref names, hardened flags
+  ([ADR-0014](docs/adr/0014-git-via-execfile-hardened.md)).
+* **Electron**: contextIsolation, sandbox, strict CSP (no `eval`, hence Zod `jitless`), navigation and
+  `window.open` blocked, permissions denied, IPC sender URL checked ([ADR-0004](docs/adr/0004-typed-ipc-and-electron-hardening.md)).
+* Do not add network calls other than the model endpoints the user configured. No telemetry.
+
+## Conventions
+
+* TypeScript strict, `noUncheckedIndexedAccess`, `verbatimModuleSyntax` (use `import type`). ESM everywhere except
+  the preload bundle. Zod 4 with `z.config({ jitless: true })` set in `shared/domain.ts`.
+* Errors the user should read are `AppError` (`code`, `retryable`) with a message safe to display.
+* Writes go through the atomic, per-file-serialised helpers in `core/store/fs-util.ts`.
+* Run events are the audit trail: `seq` is gap-free per run and persisted before it is published. Do not emit
+  events around `RunManager.record`.
+* Renderer: zustand stores live behind `state/hot.ts` helpers so hot reload cannot duplicate them; every screen needs
+  loading, empty and error states, keyboard access and aria labels; colours come from `styles/tokens.css`.
+* Tests use fake providers, local mock servers, fake CLIs and temp directories. Never call a real model, a real
+  account or the network. Git tests use real temp repositories and skip if git is missing.
+* Commits are small and reference the issue (`feat(core): … (#32)`). Work is tracked in GitHub issues.
+* Keep the product original: do not name, copy from or compare to other products in code, comments, docs, commits
+  or issues.
+
+## Gotchas
+
+* `Step` is a hand-written interface (recursive) paired with a Zod schema cast; adding a field means touching both
+  `BaseStepSchema` and keeping it optional or defaulted.
+* `{{files}}`, `{{memory}}`, `{{diff}}` are computed lazily, at most once per run. Variable rendering is single-pass,
+  so injected content is never re-expanded.
+* Resume reuses only a *prefix* of finished top-level steps; a loop that failed restarts from iteration 1.
+* Scheduled runs only fire while the app is open; missed slots are skipped.
+* On Linux without a keyring `safeStorage` falls back to a weak key; the UI must keep showing the warning.
+* Packaged-app e2e: `E2E_EXECUTABLE=release/linux-unpacked/ai-factory node e2e/smoke.mjs` (needs `--no-sandbox`,
+  already passed by the script).

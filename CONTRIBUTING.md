@@ -28,5 +28,11 @@ npm run dev
 ## Adding things
 
 * **Template**: add to `src/core/templates/index.ts`; `tests/services.test.ts` validates every template.
-* **Step kind**: extend `StepKindSchema`, then the kind badge in the renderer. The engine treats all non-loop kinds identically.
+* **Step kind**: extend `StepKindSchema`, then the kind metadata in the renderer (`lib/steps.ts`, the editor and flow
+  graph). `plan`, `generate`, `review`, `refine`, `test`, `document` and `custom` are all model steps that the engine
+  treats identically; `command`, `loop` and `parallel` have their own execution paths in `core/engine/engine.ts`.
+* **Decision**: record significant or hard-to-reverse choices as an ADR in [docs/adr](docs/adr/README.md).
+
+See [AGENTS.md](AGENTS.md) for the layering rules, the order to add a capability, and the security invariants, and
+[CONTEXT.md](CONTEXT.md) for the vocabulary.
 * **Provider**: see "Providers" in [docs/architecture.md](docs/architecture.md).

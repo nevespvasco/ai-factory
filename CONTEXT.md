@@ -1,0 +1,72 @@
+# Context and glossary
+
+The shared vocabulary of AI Factory. Use these words in code, UI copy, issues and commits; if you need a new
+concept, add it here. Types live in [`src/shared/domain.ts`](src/shared/domain.ts).
+
+## Who and why
+
+The user is a senior developer who already uses AI daily and wants to **stay in control**: plan the work, delegate
+steps to the model that suits them (a subscription CLI, an API key, a local model), review what comes back, and
+keep history. The product is not an autonomous agent: judgement stays with the human through gates, and every run is
+reproducible and auditable. Everything is local: no server, no account, no telemetry.
+
+Non-goals today: team/cloud sync, a visual flow editor (the Flow view is read-only), model tool-calling/MCP,
+running steps in isolated git worktrees, Windows.
+
+## Vocabulary
+
+| Term | Meaning |
+| --- | --- |
+| **Factory** | A saved, reusable workflow: default provider/model, project context settings, an ordered list of steps, optional budget and schedule. Stored one file per factory. |
+| **Step** | One unit of work in a factory. Kinds: `plan`, `generate`, `review`, `refine`, `test`, `document`, `custom` (all model calls, differing only in default prompt and badge), `command` (shell), `loop`, `parallel`. |
+| **Model step** | A step whose output comes from a provider. Has a prompt template, optional system prompt, optional provider/model override. |
+| **Command step** | A step that runs a literal shell command in the project folder. Never templated. Output ends with `exit code: N`. |
+| **Loop** | A step containing body steps repeated up to `maxIterations`, stopping early when an output contains `stopWhen`. Does not nest. |
+| **Parallel group** | A step whose child steps run concurrently; outputs are merged under `### title` headings. Does not nest. |
+| **Gate** | A human checkpoint on a step: `before` (approve before it runs) or `after` (approve or edit the output). Command steps get an implicit `before` gate unless the factory is trusted. |
+| **Reject & retry** | Rejecting an `after` gate with feedback re-runs the step with `{{feedback}}` and `{{rejected}}` (max 5). |
+| **Condition (`when`)** | Skips a step unless a previous output contains / does not contain / matches text. A skipped step does not fail the run. |
+| **Trusted factory** | `trustCommands: true`: command steps run without asking. Never imported, always opt-in. |
+| **Run** | One execution of a factory: a frozen copy of the factory, the input, step runs, usage, status. Persisted as `run.json`. |
+| **Step run** | The record of one step execution; `path` is unique within the run (`step`, `loop#2/step`, `group/child`). |
+| **Run event** | An entry in the append-only audit trail (`events.jsonl`); `seq` is gap-free per run. |
+| **Resume** | A new run that reuses the finished prefix of a failed or cancelled run and continues from the first unfinished step. |
+| **Provider** | A configured AI backend: `anthropic-api`, `openai-compatible` (OpenAI, Ollama, LM Studio…) or `cli` (Claude/Codex/Gemini CLI or any command). |
+| **Preset** | A shipped provider configuration; editable, not deletable. |
+| **Provider resolution** | step → run override → factory → settings default → first usable provider. |
+| **Secret** | A provider API key, encrypted per provider; the UI only ever sees `hasSecret`. |
+| **Context (`{{files}}`)** | The project tree plus selected files, rendered under a byte budget; the inspector shows exactly what the model gets. |
+| **Memory** | Notes (global or per factory) injected as `{{memory}}` within a character budget; steps may save their output. |
+| **Artifact** | A file the model proposed in a fenced code block that names its path; applied to the project only after confirmation. |
+| **Template** | A shipped blueprint a factory is created from (feature, refactor, debug, review, tests, docs, PR, test-and-fix, parallel review). |
+| **Planner / breakdown** | A model call that turns a goal into proposed steps; command steps are never proposed. |
+| **Budget** | Optional `maxCostUsd` / `maxTokens` per factory; exceeding it fails the run. |
+| **Pricing** | User-entered USD-per-million-token prices per provider (`*` fallback). Costs are estimates; unpriced steps are excluded. |
+| **Schedule** | A per-factory daily or interval trigger. Fires only while the app is open; missed slots are skipped. |
+| **Doctor / Setup checklist** | Health checks of providers, CLIs on PATH, git, secret storage and the data folder, each with a fix. |
+| **Host** | The interface core uses for what only Electron can do (dialogs, keychain, reveal). |
+| **Bridge** | `window.factory`, the typed, contract-only API the renderer uses. |
+
+## Prompt variables
+
+`{{input}}` task · `{{files}}` project context · `{{diff}}` uncommitted changes · `{{memory}}` · `{{previous}}`
+previous output · `{{iteration}}` loop counter · `{{steps.<id>.output}}` · `{{feedback}}` / `{{rejected}}` (retry
+only). Rendering is single pass.
+
+## Run lifecycle (short)
+
+`running` → (`awaiting-approval` ↔ `running`)* → `succeeded` | `failed` | `cancelled`. On a crash or quit, runs left
+`running` are marked `failed` at next start. Details: [docs/architecture.md §5](docs/architecture.md).
+
+## Where things live
+
+| Looking for | Go to |
+| --- | --- |
+| The API the UI may use | `src/shared/api.ts` |
+| Every persisted shape | `src/shared/domain.ts` |
+| Step execution, gates, loops, parallel, cost | `src/core/engine/engine.ts` |
+| Run lifecycle, approvals, persistence | `src/core/engine/run-manager.ts` |
+| Provider implementations | `src/core/providers/` |
+| Path-safety rules | `src/core/artifacts.ts`, `project-files.ts`, `context/project-context.ts` |
+| Shell and git execution | `src/core/exec.ts`, `src/core/git.ts` |
+| Decisions and rationale | `docs/adr/` |

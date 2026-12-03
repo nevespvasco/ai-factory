@@ -1,0 +1,25 @@
+# Architecture decision records
+
+Short records of decisions that shaped AI Factory, with the reasons, so they are not re-argued by accident.
+Format: Status · Context · Decision · Consequences · Alternatives considered. See [template.md](template.md).
+
+To change a decision, write a new ADR that supersedes the old one (set the old one's status to
+`Superseded by ADR-NNNN`); do not rewrite history.
+
+| ADR | Decision | Status |
+| --- | --- | --- |
+| [0001](0001-electron-desktop-shell.md) | Electron desktop shell | Accepted |
+| [0002](0002-layered-architecture-pure-core.md) | Layered architecture with a pure-Node core | Accepted |
+| [0003](0003-zod-schemas-as-source-of-truth.md) | Zod schemas as the single source of truth | Accepted |
+| [0004](0004-typed-ipc-and-electron-hardening.md) | One typed IPC channel and Electron hardening | Accepted |
+| [0005](0005-credentials-in-os-keychain.md) | Credentials in the OS keychain, one blob per provider | Accepted |
+| [0006](0006-provider-abstraction.md) | Three provider kinds behind one streaming interface | Accepted |
+| [0007](0007-sequential-engine-gates-loops.md) | Sequential engine with gates, loops and single-pass templates | Accepted |
+| [0008](0008-run-persistence-and-audit-trail.md) | Runs persisted as a snapshot plus an append-only event log | Accepted |
+| [0009](0009-artifact-application-safety.md) | Applying model-proposed files is confined and re-derived | Accepted |
+| [0010](0010-command-steps-approval-and-trust.md) | Command steps: approval by default, untrusted imports | Accepted |
+| [0011](0011-cost-as-user-priced-estimates.md) | Cost as user-priced estimates, with budgets | Accepted |
+| [0012](0012-parallel-and-conditional-steps.md) | Parallel groups, conditions and non-nesting composition | Accepted |
+| [0013](0013-scheduler-while-app-open.md) | Scheduler runs only while the app is open | Accepted |
+| [0014](0014-git-via-execfile-hardened.md) | Git through `execFile` with hardened flags | Accepted |
+| [0015](0015-renderer-mock-api.md) | Renderer developed against an in-memory mock API | Accepted |
