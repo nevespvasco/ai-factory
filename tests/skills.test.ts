@@ -67,10 +67,9 @@ async function setup(options: { http?: SkillHttp } = {}) {
     revealInFileManager: async () => undefined,
     writeTextFile: async () => undefined,
     readTextFile: async () => '',
-    publish: (e) => void events.push(e),
-    ...(options.http ? { skillHttp: async () => options.http } : {})
+    publish: (e) => void events.push(e)
   }
-  const api: AppServices = createAppServices(host)
+  const api: AppServices = createAppServices(host, options.http ? { skillHttp: async () => options.http } : {})
   await api.init()
   return { api, events, dataDir, homeDir }
 }

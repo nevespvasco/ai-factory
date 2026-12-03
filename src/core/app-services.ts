@@ -50,8 +50,6 @@ export interface Host {
   publish(event: RunEvent): void
   /** The user's home folder (where `~/.claude/skills` lives). Defaults to the OS home; tests pass a temp folder. */
   homeDir?: string
-  /** The GitHub client skill import goes through (the integration's `ApiHttp`). Undefined until GitHub is configured. */
-  skillHttp?: SkillServiceDeps['http']
 }
 
 /** The service layer behind `window.factory`. Pure Node; fully testable without Electron. */
@@ -65,6 +63,8 @@ export type AppServices = Omit<FactoryApi, 'onRunEvent' | 'onMenuCommand'> & {
 export interface ServiceOptions {
   fetch?: typeof fetch
   ghPath?: string
+  /** Replaces the GitHub HTTP layer skill import uses (a fake in unit tests of the skill service). */
+  skillHttp?: SkillServiceDeps['http']
 }
 
 export function createAppServices(host: Host, options: ServiceOptions = {}): AppServices {
@@ -90,7 +90,9 @@ export function createAppServices(host: Host, options: ServiceOptions = {}): App
     dataDir: host.dataDir,
     homeDir: host.homeDir ?? homedir(),
     settings: () => settings.get(),
-    ...(host.skillHttp ? { http: host.skillHttp } : {})
+    // Import goes through the integration's host-pinned `ApiHttp`: only the configured GitHub host, caps, token scrubbing.
+    http: options.skillHttp ?? (() => integrations.githubHttp()),
+    webHosts: () => integrations.githubWebHosts()
   })
 
   const manager = new RunManager({

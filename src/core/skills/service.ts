@@ -45,10 +45,10 @@ export interface SkillServiceDeps {
   dataDir: string
   homeDir: string
   settings(): Promise<{ userSkillsEnabled: boolean; skillBudgetChars: number }>
-  /** The GitHub client of the integration. Absent or undefined when no GitHub host/token is configured. */
+  /** The integration's host-pinned HTTP layer. Resolves to undefined when GitHub is off or has no credential. */
   http?: () => Promise<SkillHttp | undefined>
   /** Hosts whose links may be imported (default `github.com`). */
-  webHosts?: () => string[]
+  webHosts?: () => Promise<string[]>
 }
 
 interface Found {
@@ -206,7 +206,7 @@ export function createSkillService(deps: SkillServiceDeps): SkillService {
       if (typeof url !== 'string' || url.length > 500) throw new AppError('Enter a GitHub link to a skill folder.', 'invalid')
       const http = await deps.http?.()
       if (!http) throw new AppError('Importing skills needs the GitHub connection. Add the GitHub host and token in Settings → Integrations first.', 'config')
-      const target = parseGithubUrl(url, deps.webHosts?.() ?? ['github.com'])
+      const target = parseGithubUrl(url, (await deps.webHosts?.()) ?? ['github.com'])
       const fetched = await fetchGithubSkill(http, target)
 
       const now = Date.now()

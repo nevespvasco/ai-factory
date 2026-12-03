@@ -38,7 +38,9 @@ scripts that a careless implementation would run.
   is computed from the same bytes that are inlined (read once per step), so a file changed between check and use cannot
   slip through. Trusting needs the hash the user previewed.
 * **Imports always reset trust.** `skills.previewImport(url)` fetches a GitHub folder pinned to a commit SHA through
-  the integration's `ApiHttp` (the one configured host, response caps, token scrubbing) and keeps it in memory;
+  the GitHub integration's `ApiHttp` ([ADR-0016](0016-github-and-notion-integrations.md): the one configured host,
+  response caps, token scrubbing; it needs GitHub switched on with a credential, and only links on that host are
+  accepted) and keeps it in memory;
   `commitImport(token)` saves exactly what was previewed, untrusted, even when the same name or content was trusted
   before. Each blob is checked against its git object id in that commit's tree. There is no auto-update.
 * **Audit.** A `skill.used` run event (`name`, `source`, `sha256`, file count, truncated, `trusted`) is recorded for
