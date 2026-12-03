@@ -114,9 +114,12 @@ export class ProviderStore {
     const byId = new Map(saved.map((p) => [p.id, p]))
     const merged = PRESET_PROVIDERS.map((preset) => {
       const mine = byId.get(preset.id)
-      return mine ? { ...mine, pricing: mine.pricing ?? preset.pricing, builtin: true } : preset
+      if (!mine) return preset
+      // Files written before `added` existed hold every preset: keep only the ones the user switched on or that ship in the list.
+      const added = mine.added ?? (preset.added !== false || mine.enabled)
+      return { ...mine, pricing: mine.pricing ?? preset.pricing, builtin: true, added }
     })
-    const custom = saved.filter((p) => !PRESET_PROVIDERS.some((preset) => preset.id === p.id))
+    const custom = saved.filter((p) => !PRESET_PROVIDERS.some((preset) => preset.id === p.id)).map((p) => ({ ...p, added: true }))
     return [...merged, ...custom]
   }
 
@@ -203,11 +206,12 @@ export class MemoryStore {
 /* ---------------------------------- runs --------------------------------- */
 
 /**
- * One folder per run: `run.json` (latest state) and `events.jsonl` (append-only audit trail).
- * An in-memory summary index avoids re-reading every run for the history list.
+ * One folder per run: `run.json` (latest state), `summary.json` (the small history-list row) and `events.jsonl`
+ * (append-only audit trail). The in-memory index is built from the summaries, so launching the app never has to
+ * parse every run's full step output; runs written before `summary.json` existed are read once and backfilled.
  */
 export class RunStore {
-  private index: Map<string, RunSummary> | undefined
+  private indexPromise: Promise<Map<string, RunSummary>> | undefined
   private readonly sequences = new Map<string, number>()
   private readonly appendChains = new Map<string, Promise<void>>()
 
@@ -244,21 +248,46 @@ export class RunStore {
     }
   }
 
-  private async loadIndex(): Promise<Map<string, RunSummary>> {
-    if (this.index) return this.index
+  /** One scan, however many callers ask while it is running; a failed scan is retried by the next caller. */
+  private loadIndex(): Promise<Map<string, RunSummary>> {
+    this.indexPromise ??= this.buildIndex().catch((error: unknown) => {
+      this.indexPromise = undefined
+      throw error
+    })
+    return this.indexPromise
+  }
+
+  private async buildIndex(): Promise<Map<string, RunSummary>> {
     const index = new Map<string, RunSummary>()
     await mkdir(this.dir, { recursive: true })
-    for (const name of await readdir(this.dir)) {
-      const run = await this.get(name).catch(() => null)
-      if (run) index.set(run.id, RunStore.summarize(run))
-    }
-    this.index = index
+    await forEachLimited(await readdir(this.dir), INDEX_READ_CONCURRENCY, async (name) => {
+      const summary = await this.readSummary(name)
+      if (summary) index.set(summary.id, summary)
+    })
     return index
   }
 
+  private async readSummary(name: string): Promise<RunSummary | null> {
+    try {
+      const file = join(this.runDir(name), 'summary.json')
+      const stored = await readJson<RunSummary>(file).catch(() => undefined)
+      if (stored && stored.id === name && typeof stored.status === 'string') return stored
+      const run = await this.get(name)
+      if (!run) return null
+      const summary = RunStore.summarize(run)
+      await writeJson(file, summary).catch(() => undefined) // backfill: best effort
+      return summary
+    } catch {
+      return null // a stray file or a corrupt run never blocks the list
+    }
+  }
+
   async save(run: Run): Promise<void> {
-    await writeJson(join(this.runDir(run.id), 'run.json'), run)
-    ;(await this.loadIndex()).set(run.id, RunStore.summarize(run))
+    const dir = this.runDir(run.id)
+    await writeJson(join(dir, 'run.json'), run)
+    const summary = RunStore.summarize(run)
+    await writeJson(join(dir, 'summary.json'), summary)
+    ;(await this.loadIndex()).set(run.id, summary)
   }
 
   async get(id: string): Promise<Run | null> {
@@ -314,6 +343,17 @@ export class RunStore {
     const runs = await this.list()
     for (const old of runs.slice(maxKept)) if (old.status !== 'running') await this.delete(old.id)
   }
+}
+
+/** How many run folders are read at once while building the index: enough to hide disk latency, few enough to be polite. */
+const INDEX_READ_CONCURRENCY = 16
+
+async function forEachLimited<T>(items: readonly T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
+  let next = 0
+  const worker = async (): Promise<void> => {
+    while (next < items.length) await fn(items[next++] as T)
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
 }
 
 export type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never

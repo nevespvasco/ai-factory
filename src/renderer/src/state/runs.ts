@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
-import type { RunEvent } from '@shared/domain'
+import { useShallow } from 'zustand/react/shallow'
+import type { RunEvent, RunSummary } from '@shared/domain'
 import { api } from '@/api'
 import { errorMessage } from '@/lib/errors'
 import {
@@ -9,6 +10,7 @@ import {
   reduceRunEvent,
   type LiveRun
 } from '@/lib/runReducer'
+import { reuseSummary } from '@/lib/board'
 import { navigate } from '@/lib/router'
 import { hotSingleton, hotStore } from './hot'
 import { toast } from './toasts'
@@ -202,6 +204,26 @@ export function useLiveRun(runId: string | undefined): { live?: LiveRun; load?: 
     load: live ? undefined : (load ?? (runId ? { status: 'loading' } : undefined)),
     retry: () => runId && void ensureRun(runId)
   }
+}
+
+const summaryCache = new Map<string, RunSummary>()
+
+/**
+ * Live runs as list rows, without step output. The rows are reused while nothing a list shows has changed, so a
+ * component that selects this does not re-render for every streamed token (unlike selecting `s.live`).
+ */
+export function useLiveSummaries(): Record<string, RunSummary> {
+  return useRuns(
+    useShallow((s) => {
+      const out: Record<string, RunSummary> = {}
+      for (const [id, { run }] of Object.entries(s.live)) {
+        const summary = reuseSummary(summaryCache.get(id), run)
+        summaryCache.set(id, summary)
+        out[id] = summary
+      }
+      return out
+    })
+  )
 }
 
 export function useAwaitingCount(): number {

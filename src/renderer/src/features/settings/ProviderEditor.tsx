@@ -289,21 +289,30 @@ export function ProviderEditor({ provider, isNew, onSaved, onCancelNew, onDelete
     }
   }
 
+  const wasDefault = defaultId === draft.id
+
+  /** A shipped preset leaves the list (and the default) but stays available in the Add provider menu; a custom one is deleted. */
   const remove = async (): Promise<void> => {
+    const builtin = draft.builtin
     const ok = await confirm({
-      title: `Delete “${draft.name}”?`,
-      message: 'Its stored API key is removed too. Factories that use it fall back to the app default.',
-      confirmLabel: 'Delete provider',
+      title: builtin ? `Remove “${draft.name}” from the list?` : `Delete “${draft.name}”?`,
+      message: `${builtin ? 'You can add it again from Add provider. Its stored API key is kept.' : 'Its stored API key is removed too.'} Factories that use it fall back to the app default.${wasDefault ? ' It is the default provider, so no default is set afterwards.' : ''}`,
+      confirmLabel: builtin ? 'Remove from list' : 'Delete provider',
       danger: true
     })
     if (!ok) return
     try {
-      await api.providers.delete(draft.id)
-      removeProvider(draft.id)
+      if (builtin) {
+        upsert(await api.providers.save({ ...toConfig(provider), added: false, enabled: false }))
+      } else {
+        await api.providers.delete(draft.id)
+        removeProvider(draft.id)
+      }
+      if (wasDefault) await saveSettings({ defaultProviderId: undefined })
       onDeleted()
-      toast.success('Provider deleted')
+      toast.success(builtin ? 'Provider removed from the list' : 'Provider deleted')
     } catch (e) {
-      toast.error('Could not delete', errorMessage(e))
+      toast.error(builtin ? 'Could not remove' : 'Could not delete', errorMessage(e))
     }
   }
 
@@ -318,7 +327,10 @@ export function ProviderEditor({ provider, isNew, onSaved, onCancelNew, onDelete
         <span className="spacer" />
         {!isNew ? (
           defaultId === draft.id ? (
-            <Badge tone="accent" icon="check">Default provider</Badge>
+            <span className="btn btn--secondary btn--sm btn--current" aria-label="This is the default provider">
+              <Icon name="check" />
+              <span className="btn__label">Default provider</span>
+            </span>
           ) : (
             <Button size="sm" onClick={() => void saveSettings({ defaultProviderId: draft.id })}>Set as default</Button>
           )
@@ -406,7 +418,7 @@ export function ProviderEditor({ provider, isNew, onSaved, onCancelNew, onDelete
 
         <div className="provider-editor__actions">
           {isNew ? <Button onClick={onCancelNew}>Cancel</Button> : null}
-          {!isNew && !draft.builtin ? <Button variant="danger" icon="trash" onClick={() => void remove()}>Delete</Button> : null}
+          {!isNew ? <Button variant="danger" icon="trash" onClick={() => void remove()}>{draft.builtin ? 'Remove from list' : 'Delete'}</Button> : null}
           <span className="spacer" />
           {dirty && !isNew ? <span className="faint">Unsaved changes</span> : null}
           <Button variant="primary" loading={saving} disabled={!dirty || !priced.valid} onClick={() => void save()}>{isNew ? 'Add provider' : 'Save changes'}</Button>

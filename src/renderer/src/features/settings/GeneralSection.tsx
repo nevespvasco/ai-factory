@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { listedProviders } from '@shared/domain'
 import { parseOptionalPositive } from '@/lib/budget'
 import { Field, NumberField, Segmented, Select, Switch } from '@/components/Fields'
 import { ErrorState } from '@/components/EmptyState'
@@ -8,7 +9,7 @@ import { navigate } from '@/lib/router'
 import { api } from '@/api'
 import { SpendMeters } from '@/components/SpendMeters'
 import { useRuns } from '@/state/runs'
-import { useCatalog } from '@/state/catalog'
+import { providerStatusSuffix, useCatalog } from '@/state/catalog'
 import { saveSettings } from '@/state/theme'
 
 function UiScale({ value }: { value: number }) {
@@ -136,7 +137,10 @@ export function GeneralSection() {
           {(id) => (
             <Select id={id} value={settings.defaultProviderId ?? ''} onChange={(e) => void saveSettings({ defaultProviderId: e.target.value || undefined })}>
               <option value="">None</option>
-              {providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              {listedProviders(providers).map((p) => <option key={p.id} value={p.id}>{p.name}{providerStatusSuffix(p)}</option>)}
+              {settings.defaultProviderId && !listedProviders(providers).some((p) => p.id === settings.defaultProviderId) ? (
+                <option value={settings.defaultProviderId}>{settings.defaultProviderId} (removed)</option>
+              ) : null}
             </Select>
           )}
         </Field>
