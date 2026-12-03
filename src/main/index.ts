@@ -59,6 +59,7 @@ function createHost(): Host {
     dataDir: join(app.getPath('userData'), 'data'),
     cipher,
     appVersion: app.getVersion(),
+    backgroundStartDelayMs: 2000,
     platform: process.platform,
     async chooseSavePath(defaultName) {
       const win = focusedWindow()

@@ -106,9 +106,21 @@ const ProviderFileSchema = z.array(ProviderConfigSchema)
 
 /** User edits are stored as a full list; shipped presets are merged in so new ones appear on upgrade. */
 export class ProviderStore {
+  /** The merged list, kept until this store writes (it is the only writer); callers get copies. */
+  private cache: ProviderConfig[] | undefined
+  private version = 0
+
   constructor(private readonly file: string) {}
 
   async list(): Promise<ProviderConfig[]> {
+    if (this.cache) return structuredClone(this.cache)
+    const version = this.version
+    const merged = await this.read()
+    if (version === this.version) this.cache = merged // a write that landed meanwhile makes this read stale
+    return structuredClone(merged)
+  }
+
+  private async read(): Promise<ProviderConfig[]> {
     const stored = ProviderFileSchema.safeParse((await readJson(this.file).catch(() => undefined)) ?? [])
     const saved = stored.success ? stored.data : []
     const byId = new Map(saved.map((p) => [p.id, p]))
@@ -133,7 +145,7 @@ export class ProviderStore {
     const next = all.some((p) => p.id === parsed.id)
       ? all.map((p) => (p.id === parsed.id ? { ...parsed, builtin: p.builtin } : p))
       : [...all, { ...parsed, builtin: false }]
-    await writeJson(this.file, next)
+    await this.write(next)
     return next.find((p) => p.id === parsed.id) as ProviderConfig
   }
 
@@ -142,23 +154,49 @@ export class ProviderStore {
     const target = all.find((p) => p.id === id)
     if (!target) return
     if (target.builtin) throw new AppError('Built-in providers can be disabled but not deleted.', 'invalid')
-    await writeJson(this.file, all.filter((p) => p.id !== id))
+    await this.write(all.filter((p) => p.id !== id))
+  }
+
+  private async write(list: ProviderConfig[]): Promise<void> {
+    this.version++
+    this.cache = undefined
+    try {
+      await writeJson(this.file, list)
+    } finally {
+      this.version++
+      this.cache = undefined
+    }
   }
 }
 
 /* -------------------------------- settings ------------------------------- */
 
 export class SettingsStore {
+  /** Parsed settings, kept until this store writes (it is the only writer); callers get copies. */
+  private cache: Settings | undefined
+  private version = 0
+
   constructor(private readonly file: string) {}
 
   async get(): Promise<Settings> {
+    if (this.cache) return structuredClone(this.cache)
+    const version = this.version
     const parsed = SettingsSchema.safeParse((await readJson(this.file).catch(() => undefined)) ?? {})
-    return parsed.success ? parsed.data : SettingsSchema.parse({})
+    const settings = parsed.success ? parsed.data : SettingsSchema.parse({})
+    if (version === this.version) this.cache = settings // a write that landed meanwhile makes this read stale
+    return structuredClone(settings)
   }
 
   async set(patch: Partial<Settings>): Promise<Settings> {
     const next = SettingsSchema.parse({ ...(await this.get()), ...patch })
-    await writeJson(this.file, next)
+    this.version++
+    this.cache = undefined
+    try {
+      await writeJson(this.file, next)
+    } finally {
+      this.version++
+      this.cache = undefined
+    }
     return next
   }
 }
@@ -313,8 +351,13 @@ export class RunStore {
         await mkdir(this.runDir(runId), { recursive: true })
         await appendFile(file, JSON.stringify(full) + '\n', { encoding: 'utf8', mode: 0o600 })
       })
-      this.appendChains.set(runId, next.catch(() => undefined))
-      await next
+      const tail = next.catch(() => undefined)
+      this.appendChains.set(runId, tail)
+      try {
+        await next
+      } finally {
+        if (this.appendChains.get(runId) === tail) this.appendChains.delete(runId) // nothing queued behind it
+      }
     }
     return full
   }
