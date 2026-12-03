@@ -8,6 +8,7 @@ import { GeneralSection } from './GeneralSection'
 import { IntegrationsSection } from './IntegrationsSection'
 import { ProvidersSection } from './ProvidersSection'
 import { SetupSection } from './SetupSection'
+import { SkillsSection } from './SkillsSection'
 import './settings.css'
 
 export function SettingsPage({ section = 'providers' }: { section?: SettingsSection }) {
@@ -18,6 +19,7 @@ export function SettingsPage({ section = 'providers' }: { section?: SettingsSect
     { id: 'providers', label: 'Providers', icon: 'sparkles' },
     { id: 'integrations', label: 'Integrations', icon: 'inbox' },
     { id: 'general', label: 'General', icon: 'sliders' },
+    { id: 'skills', label: 'Skills', icon: 'layers' },
     { id: 'setup', label: 'Setup', icon: 'clipboard', badge: problems || undefined },
     { id: 'about', label: 'About', icon: 'info' }
   ]
@@ -38,6 +40,7 @@ export function SettingsPage({ section = 'providers' }: { section?: SettingsSect
         {section === 'providers' ? <ProvidersSection /> : null}
         {section === 'integrations' ? <IntegrationsSection /> : null}
         {section === 'general' ? <GeneralSection /> : null}
+        {section === 'skills' ? <SkillsSection /> : null}
         {section === 'setup' ? <SetupSection /> : null}
         {section === 'about' ? <AboutSection /> : null}
       </div>
