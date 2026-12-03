@@ -34,3 +34,4 @@ To change a decision, write a new ADR that supersedes the old one (set the old o
 | [0024](0024-project-folder-first.md) | The project folder is chosen first: a first step for new factories, Context before Design | Accepted |
 | [0025](0025-model-strategy-per-step-kind.md) | Model strategy: provider and model per step kind, one pure resolver, a recommended preset the user applies | Accepted |
 | [0026](0026-daily-limits-per-provider-and-forecast.md) | Daily limits per provider and in tokens, with a forecast from recent runs before each run | Accepted |
+| [0027](0027-custom-templates-from-factories.md) | Custom templates: saved from a factory, never carrying trust, schedule, budget or project | Accepted |
