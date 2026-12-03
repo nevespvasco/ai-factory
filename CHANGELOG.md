@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-03
+
 ### Added
 - Cost tracking: per-provider price lists, estimated cost per step and run, factory budgets (max cost / tokens).
 - Command steps (run tests and linters) with mandatory approval unless the factory is trusted; env allow-list.
@@ -21,7 +23,7 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 - Dev-only hot reload duplicating stores so run events stopped updating.
 
-## [0.1.0] - not yet released
+## [0.1.0] - 2026-12-03 (internal, never published)
 
 Initial implementation: Electron + React app, Claude API / OpenAI-compatible / CLI providers, multi-step factories
 with gates and loops, project context, memory, artifacts, run history and audit trail, export/import, templates,
