@@ -1,0 +1,37 @@
+/**
+ * Prompt template rendering.
+ *
+ * Syntax: `{{name}}` or `{{steps.<stepId>.output}}`. Rendering is a single pass, so text that is
+ * injected into a variable (file contents, model output) is never re-interpreted as a template.
+ */
+
+const VARIABLE = /\{\{\s*([A-Za-z_][\w.-]*)\s*\}\}/g
+
+export interface RenderResult {
+  text: string
+  /** Variables referenced in the template but not provided. They render as empty strings. */
+  missing: string[]
+}
+
+export function renderTemplate(template: string, vars: Readonly<Record<string, string>>): RenderResult {
+  const missing = new Set<string>()
+  const text = template.replace(VARIABLE, (_match, name: string) => {
+    const value = vars[name]
+    if (value === undefined) {
+      missing.add(name)
+      return ''
+    }
+    return value
+  })
+  return { text, missing: [...missing] }
+}
+
+/** Names of all variables referenced by a template, in order of first appearance. */
+export function listVariables(template: string): string[] {
+  const seen = new Set<string>()
+  for (const match of template.matchAll(VARIABLE)) seen.add(match[1] as string)
+  return [...seen]
+}
+
+/** The built-in, always-available variables. `steps.<id>.output` is dynamic. */
+export const BUILTIN_VARIABLES = ['input', 'memory', 'files', 'previous', 'iteration'] as const
