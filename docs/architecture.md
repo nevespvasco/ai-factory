@@ -165,7 +165,7 @@ interface ModelProvider { generate(req): AsyncIterable<{type:'text'|'usage'}> }
 ### Model strategy: which provider and model a step uses
 
 One pure function, `resolveStepModel` (`src/shared/model-strategy.ts`), decides it for the engine (through
-`ProviderRegistry.resolve`), the Design tab and the mock API ([ADR-0024](adr/0024-model-strategy-per-step-kind.md)):
+`ProviderRegistry.resolve`), the Design tab and the mock API ([ADR-0025](adr/0025-model-strategy-per-step-kind.md)):
 
 ```
 step override > run override > factory kind mapping > app kind mapping > factory default > app default > first ready provider

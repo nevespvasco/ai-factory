@@ -1,4 +1,4 @@
-# ADR-0024: Model strategy: provider and model per step kind, one resolver, a recommended preset
+# ADR-0025: Model strategy: provider and model per step kind, one resolver, a recommended preset
 
 * Status: Accepted
 * Date: 2026-12-03
