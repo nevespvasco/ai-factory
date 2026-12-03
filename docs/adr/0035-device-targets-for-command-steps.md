@@ -61,7 +61,9 @@ Whatever prepares a device must not become a way around that.
   with time limits, and honour the step's cancel signal.
 * **Discovery and setup.** `devices.list()` over the bridge reports each device and, when it is unavailable, why, in
   words the user can act on. The setup checklist (doctor) gets a row per kind (browser and Android everywhere, iOS on macOS
-  only); the Android and iOS rows are never a failure, since emulators and simulators are optional.
+  only); the Android and iOS rows are never a failure, since emulators and simulators are optional. The rows look at files
+  and PATH only and never start a device tool: the first `simctl` call on a Mac starts the simulator service and can take
+  many seconds, which the checklist (run on launch and from Settings) must not wait for.
 * **Drivers for all three kinds.**
   * **Browser.** Headless needs nothing. Headed uses the user's screen on macOS or when `DISPLAY` / `WAYLAND_DISPLAY` is
     set, otherwise a virtual display through `xvfb-run`, and otherwise fails with what to install.

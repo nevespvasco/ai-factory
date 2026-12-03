@@ -413,9 +413,11 @@ describe('RunManager and devices', () => {
 
   it('services expose the device list and a browser row in the setup checklist', async () => {
     const { driver } = fakeDriver('android')
-    const h = await harness({ deviceDrivers: [driver] })
+    // A fake iOS driver too: on a Mac the real one asks `xcrun simctl`, whose first call can take longer than a test may.
+    const { driver: ios } = fakeDriver('ios')
+    const h = await harness({ deviceDrivers: [driver, ios] })
     const list = await h.api.devices.list()
-    expect(list.map((d) => d.id)).toEqual(expect.arrayContaining(['browser:chromium', 'android:fake']))
+    expect(list.map((d) => d.id)).toEqual(expect.arrayContaining(['browser:chromium', 'android:fake', 'ios:fake']))
     expect((await h.api.app.doctor()).some((c) => c.id === 'devices-browser')).toBe(true)
     h.api.shutdown()
   })

@@ -1,3 +1,6 @@
+import { existsSync, readdirSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import type { DeviceInfo, DeviceTarget, DoctorCheck } from '@shared/domain'
 import { AppError } from '../errors'
 import { commandEnv } from '../exec'
@@ -10,6 +13,8 @@ type IosTarget = Extract<DeviceTarget, { kind: 'ios' }>
 export interface IosDriverOptions {
   env?: NodeJS.ProcessEnv
   platform?: NodeJS.Platform
+  /** Where `~/Library/Developer/CoreSimulator` is looked for (the setup row); tests pass a temp folder. */
+  homeDir?: string
   /** `xcrun` lookup; tests pass a fake. */
   findExecutable?: (command: string) => string | null
   /** Caps the step's boot time limit (tests pass a short one; the schema's minimum is 10 s). */
@@ -212,15 +217,23 @@ export function createIosDriver(options: IosDriverOptions = {}): DeviceDriver {
 }
 
 /** The setup row for iOS simulators, on macOS only. Optional: a Mac without Xcode is not broken, it just cannot run iOS steps. */
-export async function iosCheck(options: IosDriverOptions = {}): Promise<DoctorCheck> {
+export function iosCheck(options: IosDriverOptions = {}): DoctorCheck {
   const base = { id: 'devices-ios', label: 'iOS simulator', status: 'ok' as const }
-  const rows = await createIosDriver(options).list()
-  const ready = rows.filter((r) => r.available)
-  if (ready.length > 0) return { ...base, detail: `${ready.length} iOS simulator${ready.length === 1 ? ' is' : 's are'} available: steps can run on them.` }
-  const reason = rows[0]?.reason ?? NO_SIMULATORS
-  return {
-    ...base,
-    detail: 'Not set up. Only needed for steps that run on an iOS simulator.',
-    fix: reason
+  const notSetUp = (fix: string): DoctorCheck => ({ ...base, detail: 'Not set up. Only needed for steps that run on an iOS simulator.', fix })
+  const lookup = options.findExecutable ?? ((command: string) => findExecutable(command))
+  if (!lookup('xcrun')) return notSetUp(MISSING_XCRUN)
+  // The checklist runs on every launch and from Settings, so it looks at files only. The first `simctl` call on a Mac starts
+  // the simulator service and can take many seconds; the device list (`devices.list()`) is where simctl is asked.
+  const count = simulatorFolders(join(options.homeDir ?? homedir(), 'Library', 'Developer', 'CoreSimulator', 'Devices'))
+  if (count === 0) return notSetUp(NO_SIMULATORS)
+  return { ...base, detail: `Xcode has ${count} simulator${count === 1 ? '' : 's'} on this Mac: steps can run on an iOS simulator.` }
+}
+
+/** How many simulators Xcode keeps in `folder`: one subfolder with a `device.plist` per simulator. */
+function simulatorFolders(folder: string): number {
+  try {
+    return readdirSync(folder, { withFileTypes: true }).filter((entry) => entry.isDirectory() && UDID.test(entry.name) && existsSync(join(folder, entry.name, 'device.plist'))).length
+  } catch {
+    return 0
   }
 }

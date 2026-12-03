@@ -1,4 +1,4 @@
-import { chmod, readFile, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { DeviceTargetSchema, type DeviceTarget } from '../src/shared/domain'
@@ -234,16 +234,38 @@ describe('iOS driver: when booting goes wrong', () => {
 })
 
 describe('iOS row in the setup checklist', () => {
+  /** A home folder where Xcode keeps `count` simulators, plus a folder that is not one. */
+  async function homeWithSimulators(count: number): Promise<string> {
+    const home = await tempDir('aif-ios-home-')
+    const folder = join(home, 'Library', 'Developer', 'CoreSimulator', 'Devices')
+    for (const udid of [U1, U2, U3].slice(0, count)) {
+      await mkdir(join(folder, udid), { recursive: true })
+      await writeFile(join(folder, udid, 'device.plist'), '<plist/>')
+    }
+    await mkdir(join(folder, 'device_set.plist.d'), { recursive: true })
+    return home
+  }
+
   it('shows on macOS only, as ready or as not set up with what to do, never as a failure', async () => {
     const fake = await fakeXcrun()
     const lookup = (c: string) => (c === 'xcrun' ? fake.xcrun : null)
-    const mac = await deviceChecks({ env: { HOME: fake.dir, PATH: process.env.PATH ?? '' }, platform: 'darwin', homeDir: fake.dir, findExecutable: lookup })
+    const mac = deviceChecks({ env: {}, platform: 'darwin', homeDir: await homeWithSimulators(3), findExecutable: lookup })
     expect(mac.map((c) => c.id)).toEqual(['devices-browser', 'devices-android', 'devices-ios'])
-    expect(mac[2]).toMatchObject({ status: 'ok', detail: '3 iOS simulators are available: steps can run on them.' })
+    expect(mac[2]).toMatchObject({ status: 'ok', detail: 'Xcode has 3 simulators on this Mac: steps can run on an iOS simulator.' })
+    expect(mac[2]?.fix).toBeUndefined()
 
-    expect(await iosCheck({ platform: 'darwin', findExecutable: () => null })).toMatchObject({ status: 'ok', detail: expect.stringMatching(/Not set up/), fix: expect.stringMatching(/Install Xcode/) })
+    expect(iosCheck({ findExecutable: () => null, homeDir: await homeWithSimulators(3) })).toMatchObject({ status: 'ok', detail: expect.stringMatching(/Not set up/), fix: expect.stringMatching(/Install Xcode/) })
+    expect(iosCheck({ findExecutable: lookup, homeDir: await homeWithSimulators(0) })).toMatchObject({ status: 'ok', fix: expect.stringMatching(/Devices and Simulators/) })
 
-    const linux = await deviceChecks({ env: {}, platform: 'linux', homeDir: fake.dir, findExecutable: () => null })
+    const linux = deviceChecks({ env: {}, platform: 'linux', homeDir: fake.dir, findExecutable: () => null })
     expect(linux.map((c) => c.id)).toEqual(['devices-browser', 'devices-android'])
+  })
+
+  it('never starts simctl: the checklist must stay instant even when the simulator service is slow to start', async () => {
+    const fake = await fakeXcrun({ broken: true })
+    const started = Date.now()
+    iosCheck({ findExecutable: (c) => (c === 'xcrun' ? fake.xcrun : null), homeDir: await homeWithSimulators(1) })
+    expect(Date.now() - started).toBeLessThan(200)
+    expect(await fake.log()).toEqual([])
   })
 })
