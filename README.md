@@ -7,15 +7,23 @@ You design reusable **factories** (multi-step workflows), point them at a projec
 whichever backend suits the task — your Claude API key, your Claude CLI subscription, an OpenAI-compatible
 endpoint, or a local model. Human approval gates and review/refine loops keep you in control.
 
-* **Multi-step orchestration** with live status, per-step provider/model overrides, approval gates, review ↔ refine loops
+* **Multi-step orchestration** with live status, per-step provider/model overrides, approval gates, review ↔ refine loops,
+  conditional steps, parallel groups, reject-with-feedback retries, and resume from the failed step
+* **Run your tests in the loop**: command steps run a shell command in the project (always behind an approval unless
+  you trust the factory), so *generate → test → fix* loops work end to end
+* **Cost and budgets**: per-provider price lists, estimated cost per step and run, and a token/cost budget that stops a run
+* **Git-aware**: branch and changes at a glance, real diffs before overwriting a file, commit the files a run applied,
+  and a `{{diff}}` variable for review workflows
+* **Schedules**: run a factory daily or every N minutes while the app is open
+* **Setup checklist** that checks your providers, CLIs, git and secret storage
 * **Backend flexibility**: Claude API (bring your own key), Claude CLI / Codex CLI / Gemini CLI / any CLI, OpenAI-compatible (OpenAI, Ollama, LM Studio, OpenRouter…)
 * **Secure credentials**: keys are encrypted with the OS keychain and never reach the UI
 * **Project awareness**: a context inspector shows exactly which files the model receives
 * **Memory** across steps and runs (global or per factory)
 * **AI-assisted task breakdown**: describe a goal, get proposed steps
 * **Apply results safely**: code blocks that name a file can be written into the project after confirmation
-* **History and audit trail**: frozen workflow, rendered prompts, outputs, tokens, gap-free event log; re-run and export
-* **Templates**: feature, refactor, debug, code review, tests, documentation, PR description
+* **History and audit trail**: frozen workflow, rendered prompts, outputs, tokens, cost, gap-free event log; full-text search, re-run and export
+* **Templates**: feature, refactor, debug, code review, tests, documentation, PR description, test-and-fix loop, parallel review
 * **Export / import** workflows as JSON (no secrets, no local paths)
 * Dark by default, light/system themes, command palette, shortcuts everywhere
 
@@ -46,11 +54,34 @@ Download the latest build from the [Releases](../../releases) page:
 | Step | One model call: prompt, optional system prompt, optional provider/model override, optional gate. |
 | Gate | Pause **before** a step (approve the prompt) or **after** it (approve or edit the output). |
 | Loop | A group of steps repeated until a stop phrase appears or the iteration cap is hit (e.g. review ↔ refine). |
+| Parallel group | Child steps that run at the same time; their outputs are merged under headings. |
+| Command step | Runs a literal shell command in the project folder instead of calling a model. Output ends with `exit code: N`. |
+| Condition | `when` on any step: skip it unless a previous output contains / does not contain / matches some text. |
 | Run | One execution; stored with a frozen copy of the factory, rendered prompts, outputs, usage and audit events. |
 | Memory | Notes injected as `{{memory}}`. Steps can save their output; you can curate entries. |
 
-Prompt variables: `{{input}}` the task, `{{files}}` project context, `{{memory}}`, `{{previous}}` previous output,
-`{{iteration}}`, `{{steps.<id>.output}}`.
+Prompt variables: `{{input}}` the task, `{{files}}` project context, `{{diff}}` uncommitted changes in the project,
+`{{memory}}`, `{{previous}}` previous output, `{{iteration}}`, `{{steps.<id>.output}}`. After a reviewer rejects an
+output with **Reject & retry**, the step runs again with `{{feedback}}` and `{{rejected}}`.
+
+### Command steps and trust
+
+A command step runs exactly the text you wrote, with `/bin/sh -c` in the project folder, with a minimal environment
+(no API keys or other app secrets). The command is never templated, so model output cannot change it. Unless the
+factory has **Trust commands** switched on, the run pauses and shows the command for your approval first. Imported
+factories always start untrusted and with their schedule disabled. Commands are not sandboxed beyond that: they can do
+anything your user can, so read them before approving.
+
+### Costs
+
+Hosted providers ship without prices because they change. Enter your own in **Settings → Providers → Pricing** (USD per
+million tokens, `*` as a fallback). Costs are estimates and steps without a price are left out of the total. A factory
+budget (max cost and/or max tokens) fails the run once it is exceeded.
+
+### Schedules
+
+A factory can run daily at a set time or every N minutes. Schedules only fire while AI Factory is open; runs missed
+while it was closed are skipped, and a scheduled run that reaches a command gate waits for you.
 
 To let a model propose files, instruct it to fence each file with its path, e.g. ` ```ts file=src/x.ts `. The Run
 view then offers **Apply to project** with a create/overwrite confirmation. Shipped templates already do this.
@@ -91,7 +122,7 @@ npm run dist:mac     # dmg + zip       → release/   (run on macOS)
 npm run pack         # unpacked app for the current OS, fast smoke test
 ```
 
-macOS signing/notarization is optional and driven by environment variables (see `electron-builder.yml`).
+macOS signing/notarization is optional; see [docs/releasing.md](docs/releasing.md).
 Tagging `vX.Y.Z` runs `.github/workflows/release.yml`, which builds both platforms and attaches the artifacts.
 
 ## Architecture

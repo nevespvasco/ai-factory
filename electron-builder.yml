@@ -14,6 +14,11 @@ linux:
     - AppImage
     - deb
   category: Development
+  # Matches package.json "desktopName" so docks/task switchers group the window with its launcher.
+  executableName: ai-factory
+  desktop:
+    entry:
+      StartupWMClass: ai-factory
   maintainer: AI Factory contributors
   synopsis: Plan, delegate and review AI-assisted development work
   icon: build/icon.png
