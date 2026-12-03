@@ -1,3 +1,5 @@
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { FactorySchema, SettingsSchema, type Factory, type RunTrigger, type Schedule, type Settings } from '../src/shared/domain'
 import type { StartRunOptions } from '../src/shared/api'
@@ -317,7 +319,10 @@ describe('runDoctor', () => {
     const noGit = byId(await runDoctor(await deps({ gitVersion: async () => null })))
     expect(noGit.git).toMatchObject({ status: 'warn' })
     expect(noGit.git?.fix).toBeTruthy()
-    const blocked = byId(await runDoctor(await deps({ dataDir: '/proc/definitely/not/writable' })))
+    // A directory "inside" a regular file can never be created, on any OS (ENOTDIR).
+    const dir = await tempDir('aif-doctor-')
+    await writeFile(join(dir, 'a-file'), 'x')
+    const blocked = byId(await runDoctor(await deps({ dataDir: join(dir, 'a-file', 'data') })))
     expect(blocked['data-dir']).toMatchObject({ status: 'fail' })
     expect(blocked['data-dir']?.fix).toBeTruthy()
   })

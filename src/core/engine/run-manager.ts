@@ -124,9 +124,9 @@ export class RunManager {
     }
 
     active.done = executeRun({ run, host, signal: active.controller.signal, override, seed: extra.seed }).then(async (finished) => {
+      // `record` saves the final snapshot and leaves the active set *before* publishing `run.finished`, so
+      // anyone reacting to that event (the UI, tests) reads the final run and no longer sees it as active.
       await this.record(active, { type: 'run.finished', status: finished.status, error: finished.error, usage: finished.usage })
-      await this.deps.runs.save(finished)
-      this.active.delete(run.id)
       const keep = await this.deps.maxRunsKept()
       await this.deps.runs.prune(keep).catch(() => undefined)
       return finished
@@ -167,8 +167,14 @@ export class RunManager {
   private record(active: ActiveRun, event: DistributiveOmit<RunEvent, 'seq' | 'ts' | 'runId'>): Promise<void> {
     const task = active.chain.then(async () => {
       const full = await this.deps.runs.append(active.run.id, event)
-      if (event.type === 'step.finished' || event.type === 'approval.requested' || event.type === 'approval.resolved')
+      if (
+        event.type === 'step.finished' ||
+        event.type === 'approval.requested' ||
+        event.type === 'approval.resolved' ||
+        event.type === 'run.finished'
+      )
         await this.deps.runs.save(active.run)
+      if (event.type === 'run.finished') this.active.delete(active.run.id)
       this.deps.publish(full)
     })
     active.chain = task.catch(() => undefined)
