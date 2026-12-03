@@ -9,6 +9,8 @@ permissions:
 jobs:
   package:
     strategy:
+      # Let both platforms finish so one failure does not hide the other's result.
+      fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
@@ -24,14 +26,36 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
-      - run: npm run ${{ matrix.script }}
+
+      # A repository secret that is not set still arrives as an *empty but defined* variable, which
+      # electron-builder reads as "sign with the certificate at path ''". So the signing variables are
+      # exported only when a certificate secret really exists; otherwise signing is switched off.
+      - name: Configure macOS signing
+        if: runner.os == 'macOS'
         env:
-          # Optional: set these repository secrets to sign and notarize macOS builds.
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          CSC_LINK_SECRET: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD_SECRET: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID_SECRET: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD_SECRET: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID_SECRET: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$CSC_LINK_SECRET" ]; then
+            echo "CSC_LINK=$CSC_LINK_SECRET" >> "$GITHUB_ENV"
+            echo "CSC_KEY_PASSWORD=$CSC_KEY_PASSWORD_SECRET" >> "$GITHUB_ENV"
+            if [ -n "$APPLE_ID_SECRET" ] && [ -n "$APPLE_APP_SPECIFIC_PASSWORD_SECRET" ] && [ -n "$APPLE_TEAM_ID_SECRET" ]; then
+              echo "APPLE_ID=$APPLE_ID_SECRET" >> "$GITHUB_ENV"
+              echo "APPLE_APP_SPECIFIC_PASSWORD=$APPLE_APP_SPECIFIC_PASSWORD_SECRET" >> "$GITHUB_ENV"
+              echo "APPLE_TEAM_ID=$APPLE_TEAM_ID_SECRET" >> "$GITHUB_ENV"
+              echo "Signing and notarization enabled."
+            else
+              echo "Signing enabled; notarization credentials are not all set, so the build is not notarized."
+            fi
+          else
+            echo "CSC_IDENTITY_AUTO_DISCOVERY=false" >> "$GITHUB_ENV"
+            echo "No signing certificate configured: building an unsigned macOS app."
+          fi
+
+      - run: npm run ${{ matrix.script }}
       - uses: softprops/action-gh-release@v2
         with:
           files: |
