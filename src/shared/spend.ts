@@ -3,7 +3,7 @@
  * factory is likely to add, estimated from its own recent runs.
  *
  * Pure and browser-safe. Core enforces with it, the UI and the mock API show it, so numbers and wording agree
- * everywhere. Decision record: docs/adr/0026-daily-limits-per-provider-and-forecast.md.
+ * everywhere. Decision record: docs/adr/0028-daily-limits-per-provider-and-forecast.md.
  *
  * Two measures, two scopes: a limit can be set in USD (needs provider pricing, ADR-0011) and in tokens (works for
  * unpriced providers too, such as CLIs on a subscription), for all providers together (Settings → General) and for each

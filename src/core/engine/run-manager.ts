@@ -17,7 +17,7 @@ export interface RunManagerDeps {
   /** The app-level model strategy (Settings → kind mappings), frozen on every new run. */
   appKindModels?(): Promise<KindModels | undefined>
   /**
-   * Daily limits start guard (ADR-0017, ADR-0026): throws when a limit the run would draw on is already reached.
+   * Daily limits start guard (ADR-0017, ADR-0028): throws when a limit the run would draw on is already reached.
    * Gets the factory, the run's provider / model override and the app kind mapping the run will freeze.
    */
   assertDailyLimits?(factory: Factory, override: ModelChoice, kindModels: KindModels | undefined): Promise<void>

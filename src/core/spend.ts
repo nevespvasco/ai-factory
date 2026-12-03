@@ -26,7 +26,7 @@ export interface SpendService {
   today(): Promise<SpendReport>
   forecast(options: { factoryId: string; providerId?: string; model?: string }): Promise<SpendForecast>
   /**
-   * The start guard (ADR-0017, ADR-0026): refuses when a daily limit the run would draw on is already reached, all
+   * The start guard (ADR-0017, ADR-0028): refuses when a daily limit the run would draw on is already reached, all
    * providers together or one of the providers the run will call. `kindModels` is the app mapping the run freezes.
    */
   assertCanStart(factory: Factory, override: ModelChoice, kindModels: KindModels | undefined): Promise<void>

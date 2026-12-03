@@ -206,7 +206,7 @@ export interface FactoryApi {
     list(): Promise<ScheduleInfo[]>
   }
 
-  /** Daily limits (ADR-0026). Reads local run history only: no network. */
+  /** Daily limits (ADR-0028). Reads local run history only: no network. */
   spend: {
     /** Today's usage (local midnight until now), all providers together and per provider, with their daily limits. */
     today(): Promise<SpendReport>

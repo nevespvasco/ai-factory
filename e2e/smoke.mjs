@@ -42,7 +42,7 @@ const project = await mkdtemp(join(tmpdir(), 'aif-e2e-proj-'))
 await mkdir(join(project, 'src'))
 await writeFile(join(project, 'src/index.ts'), 'export const x = 1\n')
 
-// E2E_EXECUTABLE points at a packaged app (e.g. release/linux-unpacked/ai-factory) to test the real bundle.
+// E2E_EXECUTABLE points at a packaged app (e.g. release/linux-unpacked/forgeloop) to test the real bundle.
 const packaged = process.env.E2E_EXECUTABLE
 const app = await electron.launch({
   ...(packaged ? { executablePath: packaged } : {}),
@@ -283,7 +283,7 @@ try {
   await api('factories.delete', strategic.id) // keeps the sidebar's recent list as the later steps expect
   log('model strategy: Settings and factory kind mappings, single model, frozen on the run, shown in the UI')
 
-  // 6f3. Daily limits (ADR-0026): today's use per provider, a forecast from the factory's history, the Run tab warning,
+  // 6f3. Daily limits (ADR-0028): today's use per provider, a forecast from the factory's history, the Run tab warning,
   // and the refusal once a provider's limit is used up. Token limits, so it holds whether or not the provider is priced.
   const limited = await saveFactory('E2E limits', [llm('gen', 'Make code')])
   const limitedRun = await finish((await api('runs.start', { factoryId: limited.id, input: 'l' })).runId)
@@ -523,7 +523,7 @@ try {
       const descRun = await finish((await api('runs.start', { factoryId: describer.id, input: 'focus', origin: { source: 'github', repo: 'acme/api', number: 7, kind: 'pr' } })).runId)
       const request = { runId: descRun.id, target: { kind: 'github-pr-description', repo: 'acme/api', number: 7 } }
       const draft = await api('integrations.previewPublish', request)
-      if (!draft.body.startsWith('Fixes the flaky login.') || !draft.body.includes(`<!-- ai-factory:begin sha=${sha} -->`)) throw new Error(`description preview: ${draft.body}`)
+      if (!draft.body.startsWith('Fixes the flaky login.') || !draft.body.includes(`<!-- forgeloop:begin sha=${sha} -->`)) throw new Error(`description preview: ${draft.body}`)
       let refusedDescription = false
       await api('integrations.publish', request, 'wrong').catch(() => (refusedDescription = true))
       if (!refusedDescription || ci.patches.length) throw new Error('a stale digest must write nothing')

@@ -1,4 +1,4 @@
-# ADR-0026: Daily limits per provider and in tokens, with a forecast before each run
+# ADR-0028: Daily limits per provider and in tokens, with a forecast before each run
 
 * Status: Accepted
 * Date: 2026-12-03
