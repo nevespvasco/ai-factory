@@ -157,7 +157,7 @@ export function ApprovalPanel({ runId, step, gate, projectPath }: Props) {
                   onChange={(e) => setEdited(e.target.value)}
                 />
               ) : (
-                <div className="approval__rendered" tabIndex={0} aria-label="Step output">
+                <div className="approval__rendered" role="region" aria-label="Step output">
                   <Markdown source={edited} />
                 </div>
               )}
