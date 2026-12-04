@@ -36,7 +36,7 @@ export const useToasts = hotStore<ToastState>(import.meta.hot, 'toasts', (set, g
 
 export const toast = {
   success: (title: string, message?: string) => useToasts.getState().push({ kind: 'success', title, message }),
-  error: (title: string, message?: string) => useToasts.getState().push({ kind: 'error', title, message }),
+  error: (title: string, message?: string, action?: Toast['action']) => useToasts.getState().push({ kind: 'error', title, message, action }),
   warning: (title: string, message?: string, action?: Toast['action']) =>
     useToasts.getState().push({ kind: 'warning', title, message, action }),
   info: (title: string, message?: string) => useToasts.getState().push({ kind: 'info', title, message }),

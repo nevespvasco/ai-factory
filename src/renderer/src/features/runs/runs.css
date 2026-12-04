@@ -363,6 +363,19 @@
 .approval__edit {
   min-height: 10rem;
 }
+.approval__output-head {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 0.25rem;
+}
+.approval__rendered {
+  max-height: 24rem;
+  padding: 0.625rem 0.875rem;
+  overflow: auto;
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
 .approval__actions {
   display: flex;
   align-items: center;
@@ -1161,4 +1174,24 @@
   margin: 0 0 var(--space-2);
   padding-left: 1.25rem;
   font-size: var(--text-sm);
+}
+
+/* ---------- Loop result ---------- */
+.timeline__loop-end {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  margin: 0.5rem 0 0;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.timeline__loop-end--warning {
+  color: var(--warning);
+}
+.timeline__loop-end--success {
+  color: var(--success);
+}
+.callout > .btn {
+  flex: none;
+  align-self: center;
 }
