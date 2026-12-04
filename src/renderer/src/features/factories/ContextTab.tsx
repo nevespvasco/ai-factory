@@ -73,7 +73,7 @@ export function ContextTab({ draft }: { draft: FactoryDraft }) {
           <WorkspaceSection draft={draft} />
 
           <section className="card" aria-labelledby="rules-heading">
-            <h2 id="rules-heading" className="design__heading">What goes into <code>{'{{files}}'}</code></h2>
+            <h2 id="rules-heading" className="design__heading">Files the model sees <span className="faint">(<code>{'{{files}}'}</code>)</span></h2>
             <PatternList
               multi
               label="Include"

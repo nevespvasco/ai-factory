@@ -59,8 +59,8 @@ function PricingTable({ rows, onChange, errors, models }: { rows: PriceRow[]; on
           <thead>
             <tr>
               <th scope="col">Model</th>
-              <th scope="col">Input $/MTok</th>
-              <th scope="col">Output $/MTok</th>
+              <th scope="col">Input $ per million tokens</th>
+              <th scope="col">Output $ per million tokens</th>
               <th scope="col"><span className="sr-only">Remove</span></th>
             </tr>
           </thead>
