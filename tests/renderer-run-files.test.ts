@@ -44,3 +44,17 @@ describe('describeLoopEnd', () => {
     expect(describeLoopEnd({ reason: 'completed', iterations: 1 }).text).toBe('Ran 1 pass.')
   })
 })
+
+import { loopEndBadge } from '../src/renderer/src/lib/runs'
+
+describe('loopEndBadge', () => {
+  it('is short for a loop that stopped on its text', () => {
+    expect(loopEndBadge({ reason: 'stop-text', iterations: 2, stopText: 'LGTM' })).toEqual({ tone: 'success', text: 'Stopped at pass 2' })
+  })
+  it('warns for a loop that hit its limit', () => {
+    expect(loopEndBadge({ reason: 'limit', iterations: 3, stopText: 'LGTM' })).toEqual({ tone: 'warning', text: 'Limit reached' })
+  })
+  it('says nothing for a loop that ran every pass', () => {
+    expect(loopEndBadge({ reason: 'completed', iterations: 2 })).toBeUndefined()
+  })
+})
