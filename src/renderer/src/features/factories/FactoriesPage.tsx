@@ -14,7 +14,7 @@ import { formatRelative, pluralize } from '@/lib/format'
 import { describeSchedule } from '@/lib/schedule'
 import { useAsync, useDocumentTitle } from '@/lib/hooks'
 import { navigate } from '@/lib/router'
-import { countLeafSteps } from '@/lib/steps'
+import { countAllSteps } from '@/lib/steps'
 import { isProviderUsable, providerLabel, useCatalog } from '@/state/catalog'
 import { hasProviderFailure, useDoctor } from '@/state/doctor'
 import { useLiveSummaries, useRuns } from '@/state/runs'
@@ -75,7 +75,7 @@ function useSchedules(): Map<string, ScheduleInfo> {
 function FactoryCard({ factory, lastRun, schedule }: { factory: Factory; lastRun: LastRun | undefined; schedule: ScheduleInfo | undefined }) {
   const providers = useCatalog((s) => s.providers.data)
   const schedulerOn = useCatalog((s) => s.settings.data?.schedulerEnabled ?? true)
-  const stepCount = countLeafSteps(factory.steps)
+  const stepCount = countAllSteps(factory.steps)
   const saveTemplate = useSaveAsTemplate()
   return (
     <li className="card factory-card">

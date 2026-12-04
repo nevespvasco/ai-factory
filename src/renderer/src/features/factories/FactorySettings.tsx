@@ -66,13 +66,12 @@ export function FactorySettings({ draft }: { draft: FactoryDraft }) {
     }
   }, [wantsSuggestions, factory.id, projectPath])
 
-  const setAccessChoice = (choice: 'inherit' | CommandAccessLevel): void =>
+  /** `own` starts from what the provider says, so the lists the user already tuned there are kept; the level is then chosen in the editor below. */
+  const setAccessChoice = (choice: 'inherit' | 'own'): void =>
     update((f) => {
       const { commandAccess: _access, unattendedCommandAccess: _unattended, ...rest } = f
       if (choice === 'inherit') return rest
-      // Starting an override from what the provider says keeps the lists the user already tuned there.
-      const next = { ...(f.commandAccess ?? claudeDefault ?? newCommandAccess()), level: choice }
-      return { ...rest, commandAccess: next, ...(choice !== 'edits' && f.unattendedCommandAccess ? { unattendedCommandAccess: true } : {}) }
+      return { ...rest, commandAccess: { ...(f.commandAccess ?? claudeDefault ?? newCommandAccess()) } }
     })
 
   const setUnattended = async (on: boolean): Promise<void> => {
@@ -170,11 +169,9 @@ export function FactorySettings({ draft }: { draft: FactoryDraft }) {
             </p>
             <Field label="Command access" hint={factory.commandAccess ? 'This factory has its own setting.' : `Following the provider's default${claudeDefault ? ` (${LEVEL_NAMES[claudeDefault.level]})` : ' (Edits only)'}, set in Settings → Providers.`}>
               {(id) => (
-                <Select id={id} value={factory.commandAccess?.level ?? 'inherit'} onChange={(e) => setAccessChoice(e.target.value as 'inherit' | CommandAccessLevel)}>
-                  <option value="inherit">Provider default</option>
-                  <option value="edits">Edits only</option>
-                  <option value="allowed">Allowed commands</option>
-                  <option value="all">Everything</option>
+                <Select id={id} value={factory.commandAccess ? 'own' : 'inherit'} onChange={(e) => setAccessChoice(e.target.value as 'inherit' | 'own')}>
+                  <option value="inherit">Use the provider's default</option>
+                  <option value="own">Choose for this factory</option>
                 </Select>
               )}
             </Field>

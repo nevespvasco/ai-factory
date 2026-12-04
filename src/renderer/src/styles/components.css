@@ -292,6 +292,7 @@
 .menu__text {
   display: flex;
   flex: 1;
+  max-width: 20rem;
   flex-direction: column;
   gap: 0.0625rem;
   padding: 0.125rem 0;
