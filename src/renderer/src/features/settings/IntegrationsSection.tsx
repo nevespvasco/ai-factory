@@ -289,10 +289,10 @@ export function IntegrationsSection() {
                 info="One run per failing commit, with its failure logs as untrusted input. The run only proposes a change: you approve, apply, commit and push it. It stops after a few attempts per pull request, counts against your daily budget, and each pull request must also opt in."
               />
               {ci.autoFix ? (
-                <Field label="Workflow that fixes failing checks" hint="Make one from the “Fix failing CI” template." info="If it has command steps they still ask for approval, as everywhere.">
+                <Field label="Factory that fixes failing checks" hint="Make one from the “Fix failing CI” template." info="If it has command steps they still ask for approval, as everywhere.">
                   {(id) => (
                     <Select id={id} value={ci.factoryId ?? ''} onChange={(e) => void setGithub({ ci: { ...ci, factoryId: e.target.value || undefined } })}>
-                      <option value="">Choose a workflow…</option>
+                      <option value="">Choose a factory…</option>
                       {factories.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
                     </Select>
                   )}

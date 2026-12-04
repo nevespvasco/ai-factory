@@ -1160,6 +1160,17 @@
   border-radius: var(--radius);
   overflow: hidden;
 }
+.device-run__shot--zoom {
+  max-width: 100%;
+}
+button.device-run__shot {
+  padding: 0;
+  cursor: zoom-in;
+  background: none;
+}
+button.device-run__shot--zoom {
+  cursor: zoom-out;
+}
 .device-run__shot img {
   display: block;
   width: 100%;

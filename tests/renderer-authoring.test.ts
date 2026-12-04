@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { adoptKindDefaults, countAllSteps, createStep, lostByKindChange } from '../src/renderer/src/lib/steps'
+import { adoptKindDefaults, countAllSteps, createStep, lostByKindChange, stepsReadVariable } from '../src/renderer/src/lib/steps'
 import { splitPatterns } from '../src/renderer/src/lib/patterns'
 
 describe('countAllSteps', () => {
@@ -88,5 +88,28 @@ describe('adoptKindDefaults', () => {
   it('leaves the step alone when the kind did not change', () => {
     const step = createStep('plan')
     expect(adoptKindDefaults(step, step)).toBe(step)
+  })
+})
+
+describe('stepsReadVariable', () => {
+  it('finds a variable in a step prompt', () => {
+    const steps = [{ ...createStep('custom'), prompt: 'Fix {{item}} now' }]
+    expect(stepsReadVariable(steps, 'item')).toBe(true)
+    expect(stepsReadVariable(steps, 'memory')).toBe(false)
+  })
+
+  it('finds it in a step inside a loop, and in a system prompt', () => {
+    const loop = { ...createStep('loop'), steps: [{ ...createStep('custom'), prompt: 'x', system: 'Use {{memory}}' }] }
+    expect(stepsReadVariable([loop], 'memory')).toBe(true)
+  })
+
+  it('does not match a different variable that starts the same way', () => {
+    const steps = [{ ...createStep('custom'), prompt: '{{items}}' }]
+    expect(stepsReadVariable(steps, 'item')).toBe(false)
+  })
+
+  it('allows spaces inside the braces', () => {
+    const steps = [{ ...createStep('custom'), prompt: '{{ item }}' }]
+    expect(stepsReadVariable(steps, 'item')).toBe(true)
   })
 })

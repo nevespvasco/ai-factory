@@ -150,7 +150,7 @@ export function FactorySettings({ draft }: { draft: FactoryDraft }) {
               <Icon name="alert" size={16} />
               <div className="callout__body">
                 <div className="callout__title">Commands run without asking</div>
-                Command steps run immediately with your permissions, including on a schedule. Only enable this for workflows you wrote or reviewed.{' '}
+                Command steps run immediately with your permissions, including on a schedule. Only enable this for factories you wrote or reviewed.{' '}
                 <InfoTip topic="trusted commands" text="Exporting never includes this setting, and importing always resets it." />
               </div>
             </div>
@@ -208,7 +208,7 @@ export function FactorySettings({ draft }: { draft: FactoryDraft }) {
         <div className="factory-settings__block">
           <h3 className="factory-settings__title">Project file</h3>
           <p className="muted">
-            Save this workflow as <code>.factory/flows/{'<name>'}.flow.json</code> so it can be committed and imported by teammates.{' '}
+            Save this factory as <code>.factory/flows/{'<name>'}.flow.json</code> so it can be committed and imported by teammates.{' '}
             <InfoTip topic="the project file" text="Teammates import it with New factory → Import from project folder. Importing never trusts commands and always turns the schedule off." />
           </p>
           <div className="row">

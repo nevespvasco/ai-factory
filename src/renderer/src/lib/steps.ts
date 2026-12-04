@@ -284,3 +284,9 @@ export function lintContextFor(steps: readonly Step[], stepId: string): LintCont
 export function containsStep(step: Step, id: string): boolean {
   return step.id === id || (step.steps ?? []).some((child) => containsStep(child, id))
 }
+
+/** Whether any step's prompt or system prompt mentions `{{name}}`. Memory and the work item only reach a model through such a mention. */
+export function stepsReadVariable(steps: readonly Step[], name: string): boolean {
+  const pattern = new RegExp(`\\{\\{\\s*${name}\\s*\\}\\}`)
+  return flattenSteps(steps).some(({ step }) => pattern.test(step.prompt) || pattern.test(step.system ?? ''))
+}

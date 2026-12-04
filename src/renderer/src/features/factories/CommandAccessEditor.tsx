@@ -33,7 +33,7 @@ export function confirmEverything(): Promise<boolean> {
   return confirm({
     title: 'Let the tool run any command?',
     message:
-      'It could run any command with your permissions and read the environment the app was started with. Only commands on the ask-first list still wait for you, and that list is a safety net, not a wall. Only choose this for projects and workflows you trust.',
+      'It could run any command with your permissions and read the environment the app was started with. Only commands on the ask-first list still wait for you, and that list is a safety net, not a wall. Only choose this for projects and factories you trust.',
     confirmLabel: 'Allow any command',
     danger: true
   })
@@ -77,7 +77,7 @@ export function CommandAccessEditor({ value, onChange, suggestions = [] }: Props
           <div className="callout__body">
             <div className="callout__title">Commands run as you, with no limit beyond the ask-first list</div>
             The tool can run any command with your permissions and read the environment it was started with. The ask-first list is a safety net, not a wall: a
-            command can be wrapped (<code>sh -c "…"</code>) in a way a prefix does not catch. Only use this on projects and workflows you trust.
+            command can be wrapped (<code>sh -c "…"</code>) in a way a prefix does not catch. Only use this on projects and factories you trust.
           </div>
         </div>
       ) : null}
