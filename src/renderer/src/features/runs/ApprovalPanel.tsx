@@ -80,7 +80,7 @@ export function ApprovalPanel({ runId, step, gate, projectPath }: Props) {
       data-approval-panel
       onKeyDown={(e) => {
         // Ctrl/Cmd+Enter approves what is on screen, except a command or device step, which only a click starts.
-        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !isCommand && !isDevice && busy === undefined) {
+        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !isCommand && !isDevice && busy === undefined && !rejecting) {
           e.preventDefault()
           void approve()
         }

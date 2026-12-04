@@ -18,13 +18,16 @@ export function Field({ label, hint, info, error, children, className }: FieldPr
   const noteId = `${id}-note`
   const hasNote = !!(error || hint)
   // The control is rendered by the caller, so the link to its hint or error is made here, once it exists.
+  // The caller may have set its own aria-describedby (an input's own error): add to it, never replace it.
   useEffect(() => {
     const control = document.getElementById(id)
     if (!control) return
-    if (hasNote) control.setAttribute('aria-describedby', noteId)
+    const others = (control.getAttribute('aria-describedby') ?? '').split(/\s+/).filter((token) => token && token !== noteId)
+    const next = hasNote ? [...others, noteId] : others
+    if (next.length > 0) control.setAttribute('aria-describedby', next.join(' '))
     else control.removeAttribute('aria-describedby')
     if (error) control.setAttribute('aria-invalid', 'true')
-    else control.removeAttribute('aria-invalid')
+    else if (control.getAttribute('aria-invalid') === 'true' && !hasNote) control.removeAttribute('aria-invalid')
   }, [id, noteId, hasNote, error])
   return (
     <div className={`field${className ? ` ${className}` : ''}`}>

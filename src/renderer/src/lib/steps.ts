@@ -155,7 +155,7 @@ export function lostByKindChange(step: Step, kind: StepKind): string[] {
   const lost: string[] = []
   if (step.kind === 'command') {
     if (kind !== 'command' && step.command?.trim()) lost.push('its command')
-    if (step.allowFailure || step.timeoutSec !== undefined) lost.push('its "allow failure" and time limit')
+    if (step.allowFailure || (step.timeoutSec !== undefined && step.timeoutSec !== DEFAULT_COMMAND_TIMEOUT_SEC)) lost.push('its "allow failure" and time limit')
   }
   if (step.device && kind !== 'device') lost.push('its device setup')
   if (step.pullRequest && kind !== 'pull-request') lost.push('its pull request settings')
