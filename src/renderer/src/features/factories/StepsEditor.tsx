@@ -800,12 +800,8 @@ function CommandFields({ step, projectPath, issue, onChange }: { step: Step; pro
       <Field
         label="Command"
         error={issue}
-        hint={
-          <>
-            Run with <code>sh -c</code> in <code>{projectPath ?? 'the project folder'}</code>. It is <strong>not templated</strong>.{' '}
-            <InfoTip topic="command steps" text="{{…}} is not replaced, so model output can never end up in a shell command." />
-          </>
-        }
+        hint={`Run with sh -c in ${projectPath ?? 'the project folder'}. It is not templated.`}
+        info="{{…}} is not replaced, so model output can never end up in a shell command."
       >
         {(id) => (
           <textarea
